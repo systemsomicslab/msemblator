@@ -69,6 +69,8 @@ class App:
         self.mode = tk.IntVar(value=self.stored.get("mode", 2) if self.stored.get("mode") in (1, 2, 3) else 2)
         self.formula_choice = tk.StringVar(value=self.stored.get("formula_tools", ""))
         self.structure_choice = tk.StringVar(value=self.stored.get("structure_tools", ""))
+        self.parallel_tools = tk.BooleanVar(value=self.stored.get("parallel_tools") is True)
+        self.running_steps = []
         self.sirius_user = tk.StringVar(value=self.stored.get("sirius_user") or os.environ.get("SIRIUS_USER", ""))
         self.sirius_password = tk.StringVar()
         self.status_text = tk.StringVar(value="Open or drop an MSP file to start.")
@@ -250,6 +252,8 @@ class App:
         self.stop_button = ttk.Button(run_bar, text="■  Stop", command=self.stop)
         self.stop_button.pack(side="left", padx=6)
         ttk.Button(run_bar, text="Command line…", command=self.show_command).pack(side="left")
+        ttk.Checkbutton(run_bar, text="Run tools at once", variable=self.parallel_tools,
+                        command=self.save_settings).pack(side="left", padx=(10, 0))
         ttk.Label(run_bar, textvariable=self.step_text, foreground=ACCENT, width=26).pack(side="right")
         self.progress = ttk.Progressbar(run_bar, mode="determinate", length=180)
         self.progress.pack(side="right", padx=8)
@@ -397,6 +401,7 @@ class App:
         self.stored.update({
             "input_path": self.input_path.get(), "output_dir": self.output_dir.get(), "mode": self.mode.get(),
             "formula_tools": self.formula_choice.get(), "structure_tools": self.structure_choice.get(),
+            "parallel_tools": self.parallel_tools.get(),
             "sirius_user": self.sirius_user.get().strip(), "geometry": self.root.geometry(),
         })
         gui_settings.save_settings(self.stored)
@@ -719,7 +724,7 @@ class App:
         return backend.RunRequest(
             input_msp=self.input_path.get().strip(), output_dir=self.output_dir.get().strip(),
             mode=self.mode.get(), formula_tools=self.formula_choice.get() or None,
-            structure_tools=self.structure_choice.get() or None,
+            structure_tools=self.structure_choice.get() or None, parallel_tools=self.parallel_tools.get(),
             sirius_user=user if (uses_sirius and user) else None)
 
     def show_command(self):
@@ -764,6 +769,7 @@ class App:
 
         self.save_settings()
         self.clear_log()
+        self.running_steps = []
         self.append_log("> " + backend.display_command(request) + "\n", "step")
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
@@ -792,9 +798,15 @@ class App:
                 kind, value = self.messages.get_nowait()
                 if kind == "line":
                     step = backend.step_of(value)
+                    running = backend.running_steps(self.running_steps, value)
+                    if running != self.running_steps and running:
+                        step = running[0] if len(running) == 1 else f"{len(running)} tools"
+                        self.status_text.set(f"Running: {', '.join(running)}")
+                    elif step:
+                        self.status_text.set(f"Running: {step}")
+                    self.running_steps = running
                     if step:
                         self.step_text.set(f"{step}…")
-                        self.status_text.set(f"Running: {step}")
                     tag = "error" if any(w in value for w in ("Error", "ERROR", "Traceback", "failed")) else \
                         ("step" if step else None)
                     self.append_log(value + "\n", tag)

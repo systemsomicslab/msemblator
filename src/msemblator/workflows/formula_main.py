@@ -11,6 +11,7 @@ from msemblator.formats.splitting_msp import read_msp
 from msemblator.formats.msp_to_mgf import convert_msp_to_mgf, split_mgf_by_adduct_in_memory
 from msemblator.formats.msp_to_ms import convert_msp_file_to_ms
 from msemblator.runners.msfinder_cmd import run_formula_msfinder
+from msemblator.workflows.tool_runner import run_tools
 from msemblator.runners.sirius_cmd import run_sirius
 from msemblator.runners.buddy_cmd import run_msbuddy
 from msemblator.runners.fiddle_cmd import run_fiddle
@@ -36,12 +37,13 @@ def adduct_mgf_path(mgf_folder, adduct):
 
 
 def formula_elucidation(input_msp_path, summary_output_dir, name_df, failed_steps=None, selection=None,
-                        fiddle_overrides=None):
+                        fiddle_overrides=None, parallel=False):
     """Run formula elucidation with the selected tools (a toolsets.ToolSelection).
 
     Without a selection the default combination of config/toolsets.yaml is used.
     fiddle_overrides replace formula_prediction.fiddle settings for this run (e.g. the
     collision energy given with --fiddle_ce). Names of failed tools are appended to failed_steps.
+    parallel=True runs the tools at once (--parallel_tools).
     """
     selection = selection or toolsets.resolve_selection(toolsets.FORMULA)
     print(f"Running formula elucidation: {selection.describe()}")
@@ -127,40 +129,12 @@ def formula_elucidation(input_msp_path, summary_output_dir, name_df, failed_step
     if failed_steps is None:
         failed_steps = []
 
-    # 4. Run SIRIUS processing.
-    if selection.uses("sirius"):
-        print("SIRIUS processing start")
-        try:
-            run_sirius(sirius_folder, ms_output, sirius_path, config)
-        except Exception as e:
-            logging.error(f"SIRIUS processing failed: {e}")
-            failed_steps.append("SIRIUS")
-        print("SIRIUS processing complete")
+    # 4-7. Run the tools (FIDDLE in its own environment when msfiddle is not installed here).
+    def msfinder():
+        modify_msfinder_config_in_place(msfinder_method_path, config)
+        run_formula_msfinder(msfinder_directory, msp_folder, msfinder_folder, msfinder_method_path)
 
-    # 5. Run MS-FINDER processing.
-    if selection.uses("msfinder"):
-        print("MS-FINDER processing start")
-        try:
-            modify_msfinder_config_in_place(msfinder_method_path, config)
-            run_formula_msfinder(msfinder_directory, msp_folder, msfinder_folder, msfinder_method_path)
-        except Exception as e:
-            logging.error(f"MS-FINDER processing failed: {e}")
-            failed_steps.append("MS-FINDER")
-        print("MS-FINDER processing complete")
-
-    # 6. Run msbuddy processing.
-    if selection.uses("msbuddy"):
-        print("msbuddy processing start")
-        try:
-            run_msbuddy(mgf_folder, buddy_folder, config)
-        except Exception as e:
-            logging.error(f"msbuddy processing failed: {e}")
-            failed_steps.append("msbuddy")
-        print("msbuddy processing complete")
-
-    # 7. Run FIDDLE processing (in its own environment when msfiddle is not installed here).
-    if selection.uses("fiddle"):
-        print("FIDDLE processing start")
+    def fiddle():
         fiddle_settings = {**(config['formula_prediction'].get('fiddle') or {}), **(fiddle_overrides or {})}
         energy = fiddle_settings.get("default_collision_energy")
         if energy is not None and fiddle_settings.get("override_collision_energy"):
@@ -168,12 +142,14 @@ def formula_elucidation(input_msp_path, summary_output_dir, name_df, failed_step
                   else f"FIDDLE collision energy: {energy} for every spectrum")
         elif energy is not None:
             print(f"FIDDLE collision energy: from the MSP; {energy} eV where the MSP has none")
-        try:
-            run_fiddle(input_msp_path, fiddle_run_dir, fiddle_settings)
-        except Exception as e:
-            logging.error(f"FIDDLE processing failed: {e}")
-            failed_steps.append("FIDDLE")
-        print("FIDDLE processing complete")
+        run_fiddle(input_msp_path, fiddle_run_dir, fiddle_settings)
+
+    tools = [("SIRIUS", lambda: run_sirius(sirius_folder, ms_output, sirius_path, config)),
+             ("MS-FINDER", msfinder),
+             ("msbuddy", lambda: run_msbuddy(mgf_folder, buddy_folder, config)),
+             ("FIDDLE", fiddle)]
+    keys = {"SIRIUS": "sirius", "MS-FINDER": "msfinder", "msbuddy": "msbuddy", "FIDDLE": "fiddle"}
+    run_tools([(name, function) for name, function in tools if selection.uses(keys[name])], failed_steps, parallel)
 
     # 8. Generate summary output.
     summary_score_df, summary_output = creating_output_summary(

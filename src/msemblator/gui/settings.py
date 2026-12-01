@@ -11,7 +11,7 @@ from pathlib import Path
 
 RECENT_LIMIT = 8
 DEFAULTS = {
-    "input_path": "", "output_dir": "", "mode": 2, "formula_tools": "", "structure_tools": "",
+    "input_path": "", "output_dir": "", "mode": 2, "formula_tools": "", "structure_tools": "", "parallel_tools": False,
     "sirius_user": "", "geometry": "", "recent_inputs": [],
 }
 

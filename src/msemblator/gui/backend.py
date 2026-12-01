@@ -58,6 +58,7 @@ class RunRequest:
     structure_tools: str | None = None
     toolsets: str | None = None
     sirius_user: str | None = None
+    parallel_tools: bool = False
 
 
 def cli_arguments(request: RunRequest) -> list[str]:
@@ -66,6 +67,8 @@ def cli_arguments(request: RunRequest) -> list[str]:
         args += ["--formula_tools", request.formula_tools]
     if request.mode in (2, 3) and request.structure_tools:
         args += ["--structure_tools", request.structure_tools]
+    if request.parallel_tools:
+        args.append("--parallel_tools")
     if request.toolsets:
         args += ["--toolsets", request.toolsets]
     return args
@@ -115,6 +118,20 @@ def step_of(line: str) -> str | None:
     if match.group(1):
         return f"{match.group(1).capitalize()} elucidation"
     return match.group(2) if match.group(3) == "start" else None
+
+
+def running_steps(running: list[str], line: str) -> list[str]:
+    """The tools running after `line`: 'X processing start' adds X, 'X processing complete' removes it,
+    a new elucidation step starts with none (with --parallel_tools several tools run at once)."""
+    match = STEP_PATTERN.match(line.strip())
+    if not match:
+        return running
+    if match.group(1):
+        return []
+    name = match.group(2)
+    if match.group(3) == "start":
+        return running + [name] if name not in running else running
+    return [r for r in running if r != name]
 
 
 # --- shortcuts ------------------------------------------------------------------

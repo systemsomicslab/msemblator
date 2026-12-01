@@ -18,6 +18,7 @@ from msemblator.utils.struc_utility import clear_folder, clear_folder_except, sa
 from msemblator.scoring.struc_score_normalization import ClippingTransformer
 from msemblator.paths import METFRAG_DIR, METFRAG_CONFIG_DIR, LIBRARY_DIR, MSFINDER_DIR, MSFINDER_CONFIG_DIR, PARAMETER_FILE, SIRIUS_DIR, STRUCTURE_MODEL_DIR, WORK_DIR, ensure_runtime_directories
 from msemblator import fragments, toolsets
+from msemblator.workflows.tool_runner import run_tools
 
 
 def collect_fragments(result_score_df, selection, config, msp_folder, metfrag_dir, sirius_outputdir, sirius_path,
@@ -50,10 +51,11 @@ def collect_fragments(result_score_df, selection, config, msp_folder, metfrag_di
 
 
 # Clear required folders
-def structure_elucidation(input_msp, summary_output_dir, name_df, selection=None):
+def structure_elucidation(input_msp, summary_output_dir, name_df, selection=None, parallel=False):
     """Run structure elucidation with the selected tools (a toolsets.ToolSelection).
 
     Without a selection the default combination of config/toolsets.yaml is used.
+    parallel=True runs the tools at once (--parallel_tools).
     Returns the names of the tools that failed.
     """
     selection = selection or toolsets.resolve_selection(toolsets.STRUCTURE)
@@ -103,87 +105,48 @@ def structure_elucidation(input_msp, summary_output_dir, name_df, selection=None
     # A failing tool does not stop the others; failures are returned to the caller.
     failed_steps = []
 
-    if selection.uses("sirius"):
-        # SIRIUS Processing
-        sirius_start_time = time.time()
-        print("SIRIUS processing start")
-        try:
-            ms_file = convert_msp_file_to_ms(input_msp)
-            save_file(sirius_inputdir, ms_file)
-            run_sirius_struc(sirius_outputdir, sirius_inputdir, sirius_path, structure_search_db, config)
-        except Exception as e:
-            logging.error(f"SIRIUS processing failed: {e}")
-            failed_steps.append("SIRIUS")
-        sirius_end_time = time.time()
-        print("SIRIUS processing complete")
-        logging.info(f"SIRIUS processing time: {sirius_end_time - sirius_start_time:.2f} seconds")
-    
-    if selection.uses("metfrag"):
-        # MetFrag Processing
-        metfrag_start_time = time.time()
-        print("MetFrag processing start")
-        metfrag_template_path = os.path.join(metfrag_run_dir, "example_paramater.txt")
-        try:
-            with open(os.path.join(metfrag_parameter_dir, "example_paramater.txt"), 'r', encoding='utf-8') as file:
-                lines = file.readlines()
-            with open(metfrag_template_path, 'w', encoding='utf-8') as file:
-                for line in lines:
-                    if line.startswith('FragmentPeakMatchAbsoluteMassDeviation'):
-                        line = f'FragmentPeakMatchAbsoluteMassDeviation = {config["structure_prediction"]["metfrag"]["MS2_Da"]}\n'
-                    elif line.startswith('FragmentPeakMatchRelativeMassDeviation'):
-                        line = f'FragmentPeakMatchRelativeMassDeviation = {config["structure_prediction"]["metfrag"]["MS2_ppm"]}\n'
-                    elif line.startswith('MetFragCandidateWriter'):
-                        # XLS for the ranking, PSV with the fragment SMILES for the GUI (one run writes both).
-                        line = 'MetFragCandidateWriter = XLS,FragmentSmilesPSV\n'
-                    file.write(line)
+    def sirius():
+        save_file(sirius_inputdir, convert_msp_file_to_ms(input_msp))
+        run_sirius_struc(sirius_outputdir, sirius_inputdir, sirius_path, structure_search_db, config)
 
-            # Use the template carrying the YAML tolerances written above.
-            creat_metfrag_file(
-                input_msp,
-                metfrag_template_path,
-                metfrag_run_dir,
-                os.path.join(LIBRARY_DIR, "metfrag_StructureDB.txt")
-            )
-            run_metfrag_command(metfrag_run_dir)
-        except Exception as e:
-            logging.error(f"MetFrag processing failed: {e}")
-            failed_steps.append("MetFrag")
-        print("MetFrag processing complete")
-        metfrag_end_time = time.time()
-        logging.info(f"MetFrag processing time: {metfrag_end_time - metfrag_start_time:.2f} seconds")
-    
-    if selection.uses("msfinder"):
-        # MS-FINDER Processing 
-        msfinder_start_time = time.time()
-        print("MS-FINDER processing start")
-        try:
-            split_data = read_msp(input_msp)
-            for filename, content in split_data.items():
-                save_file(os.path.join(msp_folder, f"{filename}.msp"), content)
-            run_msfinder(msfinder_directory, msp_folder, msfinder_folder, msfinder_formula_method_path, '', config,
-                         section="formula_prediction") # Run formula prediction
-            process_folder(msp_folder) # Process the MSP files to extract formulas and prepare MS-FINDER input
-            clear_folder(msfinder_folder) # Clear formula prediction results to prepare for structure prediction
-            run_msfinder(msfinder_directory, msp_folder, msfinder_folder, msfinder_structure_method_path, library_path, config) # Run structure prediction 
-        except Exception as e:
-            logging.error(f"MSFinder processing failed: {e}")
-            failed_steps.append("MS-FINDER")
-        print("MS-FINDER processing complete")
-        msfinder_end_time = time.time()
-        logging.info(f"MSFinder processing time: {msfinder_end_time - msfinder_start_time:.2f} seconds")
-    
-    # GLACIER Processing (formula + adduct candidates from the GLACIER predicted libraries)
-    glacier_features, glacier_rank_column, glacier_spectra = None, None, None
-    if selection.uses("glacier"):
-        glacier_start_time = time.time()
-        print("GLACIER processing start")
-        try:
-            glacier_features, glacier_rank_column, glacier_spectra = run_glacier_structure(input_msp, glacier_outputdir)
-        except Exception as e:
-            logging.error(f"GLACIER processing failed: {e}")
-            failed_steps.append("GLACIER")
-        print("GLACIER processing complete")
-        logging.info(f"GLACIER processing time: {time.time() - glacier_start_time:.2f} seconds")
+    def metfrag():
+        metfrag_template_path = os.path.join(metfrag_run_dir, "example_paramater.txt")
+        with open(os.path.join(metfrag_parameter_dir, "example_paramater.txt"), 'r', encoding='utf-8') as file:
+            lines = file.readlines()
+        with open(metfrag_template_path, 'w', encoding='utf-8') as file:
+            for line in lines:
+                if line.startswith('FragmentPeakMatchAbsoluteMassDeviation'):
+                    line = f'FragmentPeakMatchAbsoluteMassDeviation = {config["structure_prediction"]["metfrag"]["MS2_Da"]}\n'
+                elif line.startswith('FragmentPeakMatchRelativeMassDeviation'):
+                    line = f'FragmentPeakMatchRelativeMassDeviation = {config["structure_prediction"]["metfrag"]["MS2_ppm"]}\n'
+                elif line.startswith('MetFragCandidateWriter'):
+                    # XLS for the ranking, PSV with the fragment SMILES for the GUI (one run writes both).
+                    line = 'MetFragCandidateWriter = XLS,FragmentSmilesPSV\n'
+                file.write(line)
+        # Use the template carrying the YAML tolerances written above.
+        creat_metfrag_file(input_msp, metfrag_template_path, metfrag_run_dir,
+                           os.path.join(LIBRARY_DIR, "metfrag_StructureDB.txt"))
+        run_metfrag_command(metfrag_run_dir)
+
+    def msfinder():
+        for filename, content in read_msp(input_msp).items():
+            save_file(os.path.join(msp_folder, f"{filename}.msp"), content)
+        run_msfinder(msfinder_directory, msp_folder, msfinder_folder, msfinder_formula_method_path, '', config,
+                     section="formula_prediction") # Run formula prediction
+        process_folder(msp_folder) # Process the MSP files to extract formulas and prepare MS-FINDER input
+        clear_folder(msfinder_folder) # Clear formula prediction results to prepare for structure prediction
+        run_msfinder(msfinder_directory, msp_folder, msfinder_folder, msfinder_structure_method_path, library_path, config) # Run structure prediction
+
+    # GLACIER: formula + adduct candidates from the GLACIER predicted libraries
+    glacier_result = [None, None, None]
+
+    def glacier():
+        glacier_result[:] = run_glacier_structure(input_msp, glacier_outputdir)
+
+    tools = [("SIRIUS", "sirius", sirius), ("MetFrag", "metfrag", metfrag), ("MS-FINDER", "msfinder", msfinder),
+             ("GLACIER", "glacier", glacier)]
+    run_tools([(name, function) for name, key, function in tools if selection.uses(key)], failed_steps, parallel)
+    glacier_features, glacier_rank_column, glacier_spectra = glacier_result
 
     # Summary Generation
     summary_start_time = time.time()

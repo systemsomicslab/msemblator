@@ -491,6 +491,7 @@ file in the same format.
 | `--formula_tools` | No | Formula tools: `sirius` (default), `fiddle`, `all`, or a list such as `msfinder,msbuddy,fiddle` |
 | `--structure_tools` | No | Structure tools: `sirius` (default), `glacier`, `all`, or a list such as `msfinder,glacier,metfrag` |
 | `--fiddle_ce` | No | FIDDLE collision energy (eV) for every spectrum; takes priority over the MSP and the parameter file |
+| `--parallel_tools` | No | A switch (no value): run the tools of each step at once instead of one after another. Each tool's output is held back and written to the log in one block (`----- SIRIUS output -----` … `----- end of SIRIUS output -----`) when that tool finishes. In the GUI: **Run tools at once** |
 | `--toolsets` | No | Tool combination file (default `config/toolsets.yaml`) |
 | `--list_tools` | No | Show the tool combinations and the files each one still needs, then exit |
 | `--sirius_user` | No | SIRIUS account email or username. Defaults to `SIRIUS_USER`; without either, the login stored by `sirius.exe login` is used |

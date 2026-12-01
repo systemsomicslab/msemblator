@@ -37,3 +37,7 @@ config/msfinder/coconutandBLEXP.txt
 /test_viewer_api.py
 /viewer_api_patch.py
 /viewer_backend_1_2_2.py
+
+# Local analysis settings. The file is tracked (the app needs it on a fresh clone), so local edits
+# are also hidden with: git update-index --skip-worktree config/msemblator_parameter_file.yaml
+config/msemblator_parameter_file.yaml

@@ -50,7 +50,12 @@ def run_fiddle(input_msp, output_dir, settings=None):
         src_dir = str(PROJECT_ROOT / "src")
         python_path = os.pathsep.join(p for p in (src_dir, os.environ.get("PYTHONPATH")) if p)
         env = {**os.environ, "PYTHONPATH": python_path, "PYTHONNOUSERSITE": "1", "PYTHONUTF8": "1"}
-        return_code = subprocess.run(command, env=env, check=False).returncode
+        # Read the output through Python, so --parallel_tools can hold it back like the other tools'.
+        with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True, encoding="utf-8", errors="replace", bufsize=1) as proc:
+            for line in proc.stdout:
+                print(line, end="")
+            return_code = proc.wait()
         if return_code != 0:
             raise RuntimeError(f"FIDDLE failed with exit code {return_code}.")
 
