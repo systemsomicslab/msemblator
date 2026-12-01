@@ -43,8 +43,13 @@ RANKER_MODEL_FILES = (
     "lgbmranker_final_all.pkl",
 )
 
-def find_ranker_model(model_dir):
-    """Return the path of the preferred ranking model in model_dir."""
+def find_ranker_model(model_dir, ranker=None):
+    """Return the ranking model in model_dir: the file named ranker, else the preferred one found."""
+    if ranker:
+        path = Path(model_dir) / ranker
+        if not path.exists():
+            raise FileNotFoundError(f"Ranking model {path} not found (ranker in config/toolsets.yaml)")
+        return path
     for name in RANKER_MODEL_FILES:
         path = Path(model_dir) / name
         if path.exists():

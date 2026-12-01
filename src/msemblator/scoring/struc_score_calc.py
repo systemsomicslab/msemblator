@@ -11,28 +11,15 @@ from rdkit import Chem
 from rdkit.Chem import inchi
 
 
-ADDUCT_LIST = ['[M+H]+', '[M+Na]+', '[M+NH4]+', '[M-H]-', '[M+Cl]-', '[M+FA-H]-']
-
-
 def add_adduct_columns(wide_df):
-    """One-hot adduct columns (adduct_MplusHplus, ...) from the adduct column."""
-    normalized = (
-        wide_df['adduct'].fillna("").astype(str)
-        .str.replace("+", "plus", regex=False)
-        .str.replace("-", "minus", regex=False)
-        .str.replace("[", "", regex=False)
-        .str.replace("]", "", regex=False)
-    )
-    for ad in ADDUCT_LIST:
-        ad_norm = ad.replace("+", "plus").replace("-", "minus").replace("[", "").replace("]", "")
-        wide_df[f"adduct_{ad_norm}"] = (normalized == ad_norm).astype(int)
-    return wide_df
+    """One-hot adduct columns; the same rule as the formula step (formate spellings -> [M+FA-H]-)."""
+    return calculating_score.add_adduct_features(wide_df)
 
 
 def predict_and_append_rank(df, machine_dir, selection=None):
     selection = selection or toolsets.resolve_selection(toolsets.STRUCTURE)
     # find_ranker_model and joblib are looked up in this module so tests can patch them.
-    model_path = find_ranker_model(machine_dir)
+    model_path = find_ranker_model(machine_dir, selection.ranker)
     print(f"Structure ranking model: {model_path}")
     # Local model file installed with MS-Emblator (models/, see config/toolsets.yaml).
     model = joblib.load(model_path)
@@ -122,7 +109,7 @@ def aggregate_probability_with_rank(
 
 
 def machine_input_generation(df):
-    df["adduct"] = df["adduct"].fillna("").astype(str).replace({"[M+CO2]-": "[M+FA-H]-"})
+    df["adduct"] = df["adduct"].fillna("").astype(str)
     # Convert SMILES to Short InChIKey
     convert_to_shortinchikey(df, "SMILES", new_column_name="Short_InChIKey")
 

@@ -3,6 +3,7 @@
 Run from the repository root:
     python -m unittest discover -s tests -t .
 """
+import os
 import sys
 import tempfile
 import threading
@@ -128,6 +129,38 @@ class LauncherTest(unittest.TestCase):
                 with mock.patch.object(launcher, "fingerprint", return_value="changed"):
                     runtime.ensure()                               # environment files changed
             self.assertEqual(calls, [["env", "update"]])
+            calls.clear()
+            launcher.write_state(env, "conda")
+            with mock.patch.object(launcher, "ROOT", Path(tmp) / "moved"), \
+                    mock.patch.object(runtime, "find", return_value=env), record:
+                runtime.ensure()                                   # repository folder moved
+            self.assertEqual(calls, [["env", "update"]])
+
+    def test_micromamba_create_keep_and_remake_after_a_move(self):
+        launcher = self.launcher
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict("os.environ", {"MSEMBLATOR_MAMBA_DIR": tmp}):
+            runtime = launcher.MicromambaRuntime("micromamba.exe")
+            self.assertEqual(runtime.prefix, Path(tmp) / "env")
+            calls = []
+
+            def fake_run(command):
+                calls.append(command[1])
+                (runtime.prefix / "conda-meta").mkdir(parents=True)  # what micromamba create leaves
+                return 0
+
+            with mock.patch.object(launcher, "run", side_effect=fake_run):
+                runtime.ensure()
+                self.assertEqual(calls, ["create"])
+                self.assertEqual(os.environ["JAVA_HOME"], str(runtime.prefix / "Library" / "lib" / "jvm"))
+                runtime.ensure()                                   # nothing changed
+                self.assertEqual(calls, ["create"])
+                (runtime.prefix / "stale.txt").write_text("x")
+                with mock.patch.object(launcher, "ROOT", Path(tmp) / "moved"):
+                    runtime.ensure()                               # moved: removed and created again
+                self.assertEqual(calls, ["create", "create"])
+                self.assertFalse((runtime.prefix / "stale.txt").exists())
+            self.assertEqual(runtime.python("-m", "x")[:2], ["micromamba.exe", "run"])
 
     def test_venv_create_install_and_update(self):
         launcher = self.launcher
@@ -169,6 +202,8 @@ class LauncherTest(unittest.TestCase):
             self.assertIsInstance(status.call_args.args[0], launcher.VenvRuntime)
             self.assertEqual(launcher.main(["--conda", "C:/conda.exe", "status"]), 0)
             self.assertEqual(status.call_args.args[0].conda, "C:/conda.exe")
+            self.assertEqual(launcher.main(["--micromamba", "C:/micromamba.exe", "status"]), 0)
+            self.assertEqual(status.call_args.args[0].micromamba, "C:/micromamba.exe")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 __pycache__/
 *.py[cod]
 .venv/
+.mamba/
 build/
 dist/
 *.egg-info/
@@ -27,3 +28,12 @@ config/msfinder/coconutandBLEXP.txt
 # Local notebook for running MS-Emblator and analyzing results.
 /run_msemblator_analysis.ipynb
 /.ipynb_checkpoints/
+
+# Local structure evaluation pipeline (figures for the paper).
+/scripts/evaluate_structure.py
+/scripts/structure_mcs.py
+
+# Local test code (msentity spectrum viewer backend trials).
+/test_viewer_api.py
+/viewer_api_patch.py
+/viewer_backend_1_2_2.py

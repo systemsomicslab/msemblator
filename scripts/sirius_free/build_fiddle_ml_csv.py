@@ -13,6 +13,9 @@ Outputs (in --out-dir):
       features of a tool that did not propose the formula are 0.
       With --tools msbuddy msfinder fiddle the file is
       nist_msbuddy_msfinder_fiddle_{train,test}_formula.csv (SIRIUS-free).
+  <name>_{train,test}_formula.csv / <name>_{train,test}_formula_score.csv
+      with --name: the wide table under that name, and the long table of the
+      selected tools (one row per spectrum x tool x candidate).
 
 Notes:
 - TF = 1 when the candidate formula equals the reference formula (exact string;
@@ -21,6 +24,9 @@ Notes:
   columns match nist_*_formula.csv.
 - "[M+CHO2]-" is written as "[M+FA-H]-" before pivoting. formula_machine_input()
   only maps "[M+CO2]-", so formate spectra would otherwise get no adduct column.
+
+The four formula tools (SIRIUS, MS-FINDER, msbuddy, FIDDLE) into their own folder:
+    python scripts/sirius_free/build_fiddle_ml_csv.py         --features .../formula/fiddle/fiddle_features_top100.pkl --answer .../nist26_answer.csv         --existing-dir .../formula --out-dir .../formula/4tools_input_data         --name nist_4tools --skip-fiddle-tables
 
 Usage (msemblator environment):
     python scripts/sirius_free/build_fiddle_ml_csv.py \
@@ -100,9 +106,13 @@ def main(argv=None) -> int:
     parser.add_argument("--tools", nargs="+", choices=ALL_TOOLS, default=ALL_TOOLS,
                         help="Tools in the wide tables, e.g. --tools msbuddy msfinder fiddle (SIRIUS-free). "
                              "Formulas proposed only by excluded tools are dropped.")
+    parser.add_argument("--name", help="file name prefix of the combined tables (default nist_fiddle or "
+                                       "nist_<tools>); also writes the long table <name>_<split>_formula_score.csv")
+    parser.add_argument("--skip-fiddle-tables", action="store_true",
+                        help="do not write fiddle_{train,test,all}_formula_score.csv (FIDDLE alone)")
     args = parser.parse_args(argv)
     tools = [t for t in ALL_TOOLS if t in args.tools]
-    wide_name = "nist_fiddle" if tools == ALL_TOOLS else "nist_" + "_".join(tools)
+    wide_name = args.name or ("nist_fiddle" if tools == ALL_TOOLS else "nist_" + "_".join(tools))
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s",
@@ -116,9 +126,11 @@ def main(argv=None) -> int:
     features["filename"] = features["filename"].astype(str)
     fiddle = add_answers(features, answer)[LONG_COLUMNS + ["split"]]
     fiddle["TF"] = fiddle["TF"].astype(int)
-    for split in ("train", "test"):
-        write_csv(fiddle.loc[fiddle["split"] == split, LONG_COLUMNS], args.out_dir / f"fiddle_{split}_formula_score.csv")
-    write_csv(fiddle[LONG_COLUMNS], args.out_dir / "fiddle_all_formula_score.csv")
+    if not args.skip_fiddle_tables:
+        for split in ("train", "test"):
+            write_csv(fiddle.loc[fiddle["split"] == split, LONG_COLUMNS],
+                      args.out_dir / f"fiddle_{split}_formula_score.csv")
+        write_csv(fiddle[LONG_COLUMNS], args.out_dir / "fiddle_all_formula_score.csv")
 
     if args.existing_dir is None:
         return 0
@@ -135,6 +147,9 @@ def main(argv=None) -> int:
                     long_frame[long_frame["tool_name"].isin(tools)]
                     .groupby("tool_name")["filename"].nunique().to_dict())
         write_csv(build_wide(long_frame, answer, tools), args.out_dir / f"{wide_name}_{split}_formula.csv")
+        if args.name:
+            selected = long_frame[long_frame["tool_name"].isin(tools)]
+            write_csv(selected, args.out_dir / f"{wide_name}_{split}_formula_score.csv")
     return 0
 
 

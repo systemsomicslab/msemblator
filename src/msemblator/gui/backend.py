@@ -19,8 +19,9 @@ MODES = {
     2: ("Formula + structure", "formulas, then structures"),
     3: ("Structure only", "needs formulas in the MSP"),
 }
-RESULT_NAMES = ("formula_summary", "formula_score", "structure_summary", "structure_score", "glacier_spectra")
-RESULT_SUFFIX = {"glacier_spectra": ".csv.gz"}
+RESULT_NAMES = ("formula_summary", "formula_score", "structure_summary", "structure_score", "glacier_spectra",
+                "structure_fragments", "sirius_fingerprints")
+RESULT_SUFFIX = {"glacier_spectra": ".csv.gz", "structure_fragments": ".csv.gz", "sirius_fingerprints": ".csv.gz"}
 STEP_PATTERN = re.compile(r"^(?:Running (formula|structure) elucidation|(\S+) processing (start|complete))")
 
 
@@ -253,8 +254,11 @@ def load_results(files: dict) -> dict:
     return {name: pd.read_csv(path, dtype={"filename": str}) for name, path in files.items()}
 
 
-def structure_png(smiles: str, width: int = 260, height: int = 200) -> bytes | None:
-    """2D depiction of a SMILES as PNG bytes (RDKit), or None if it cannot be parsed."""
+def structure_png(smiles: str, width: int = 260, height: int = 200, highlight=None) -> bytes | None:
+    """2D depiction of a SMILES as PNG bytes (RDKit), or None if it cannot be parsed.
+
+    highlight: atom indices to colour, with the bonds between them.
+    """
     try:
         from rdkit import Chem, RDLogger
         from rdkit.Chem.Draw import rdMolDraw2D
@@ -263,13 +267,95 @@ def structure_png(smiles: str, width: int = 260, height: int = 200) -> bytes | N
         mol = Chem.MolFromSmiles(str(smiles))
         if mol is None:
             return None
+        atoms = sorted({a for a in (highlight or []) if 0 <= a < mol.GetNumAtoms()})
+        chosen = set(atoms)
+        bonds = [b.GetIdx() for b in mol.GetBonds() if b.GetBeginAtomIdx() in chosen and b.GetEndAtomIdx() in chosen]
         drawer = rdMolDraw2D.MolDraw2DCairo(width, height)
         drawer.drawOptions().clearBackground = True
-        rdMolDraw2D.PrepareAndDrawMolecule(drawer, mol)
+        rdMolDraw2D.PrepareAndDrawMolecule(drawer, mol, highlightAtoms=atoms, highlightBonds=bonds)
         drawer.FinishDrawing()
         return drawer.GetDrawingText()
     except Exception:
         return None
+
+
+def _mol(smiles, sanitize=True):
+    from rdkit import Chem, RDLogger
+
+    RDLogger.DisableLog("rdApp.*")
+    return Chem.MolFromSmiles(str(smiles), sanitize=sanitize) if isinstance(smiles, str) and smiles else None
+
+
+def fragment_atoms(smiles: str, fragment: dict) -> list[int]:
+    """Atoms of the displayed structure that a fragment covers.
+
+    SIRIUS gives atoms of its own SMILES of the candidate, which are mapped onto the
+    displayed SMILES; MS-FINDER and MetFrag give a fragment SMILES, which is looked
+    up as a substructure (any bond order, since the fragments are often radicals
+    or written in another Kekulé form).
+    """
+    from rdkit import Chem
+
+    try:
+        mol = _mol(smiles)
+        if mol is None:
+            return []
+        atoms = [int(a) for a in str(fragment.get("atoms") or "").split(";") if a.strip().isdigit()]
+        source = _mol(fragment.get("candidate_smiles"))
+        if atoms and source is not None:
+            match = mol.GetSubstructMatch(source)
+            if len(match) == source.GetNumAtoms():
+                return [match[a] for a in atoms if a < len(match)]
+        piece = _mol(fragment.get("fragment_smiles"), sanitize=False)
+        if piece is None:
+            return []
+        piece.UpdatePropertyCache(strict=False)
+        params = Chem.AdjustQueryParameters.NoAdjustments()
+        params.makeBondsGeneric = True
+        return list(mol.GetSubstructMatch(Chem.AdjustQueryProperties(piece, params)))
+    except Exception:
+        return []
+
+
+def fragments_for(table, filename: str, smiles: str) -> dict[str, list[dict]]:
+    """Fragments of one structure candidate, by tool, sorted by m/z."""
+    if table is None or table.empty or not smiles:
+        return {}
+    key = short_inchikey(smiles)
+    rows = table[(table["filename"].astype(str) == str(filename)) & (table["Short_InChIKey"] == key)]
+    rows = rows.astype(object).where(rows.notna(), None)   # empty cells -> None, not NaN
+    return {str(tool): group.sort_values("mz").to_dict("records") for tool, group in rows.groupby("tool")}
+
+
+def fingerprint_smarts(description) -> str | None:
+    """SMARTS of a fingerprint property ("[CX3]=N[#6] (9 imine)" -> "[CX3]=N[#6]"), or None for text ones."""
+    from rdkit import Chem, RDLogger
+
+    RDLogger.DisableLog("rdApp.*")
+    text = str(description or "").strip()
+    candidate = text.split(" (", 1)[0].strip()
+    if not candidate or " " in candidate:
+        return None
+    return candidate if Chem.MolFromSmarts(candidate) is not None else None
+
+
+def smarts_atoms(smiles: str, smarts: str | None) -> list[int] | None:
+    """Atoms matched by a SMARTS in the structure ([] = no match, None = cannot be checked)."""
+    from rdkit import Chem
+
+    mol = _mol(smiles)
+    query = Chem.MolFromSmarts(smarts) if smarts else None
+    if mol is None or query is None:
+        return None
+    return sorted({a for match in mol.GetSubstructMatches(query) for a in match})
+
+
+def fingerprint_for(table, filename: str) -> list[dict]:
+    """Predicted fingerprint properties of one spectrum, most probable first."""
+    if table is None or table.empty:
+        return []
+    rows = table[table["filename"].astype(str) == str(filename)].sort_values("probability", ascending=False)
+    return rows.to_dict("records")
 
 
 def short_inchikey(smiles: str) -> str:

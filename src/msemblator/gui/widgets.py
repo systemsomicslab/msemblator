@@ -55,10 +55,12 @@ class SpectrumView(tk.Canvas):
     def __init__(self, master, height=210):
         super().__init__(master, background="white", highlightthickness=0, height=height)
         self.spectrum = None
+        self.marked = None
         self.bind("<Configure>", lambda _event: self.redraw())
 
-    def show(self, spectrum):
-        self.spectrum = spectrum
+    def show(self, spectrum, marked=None):
+        """marked: m/z of a peak to colour (the fragment selected in the results)."""
+        self.spectrum, self.marked = spectrum, marked
         self.redraw()
 
     def redraw(self):
@@ -94,6 +96,12 @@ class SpectrumView(tk.Canvas):
         for mz, intensity in peaks:
             self.create_line(x_of(mz), base, x_of(mz), base - intensity / top_intensity * plot_h, fill=ACCENT, width=2)
         _label_peaks(self, peaks, x_of, lambda share: base - share * plot_h - 2, "s")
+        if self.marked is not None and peaks:
+            mz, intensity = min(peaks, key=lambda p: abs(p[0] - self.marked))
+            if abs(mz - self.marked) <= 0.02:
+                y = base - intensity / top_intensity * plot_h
+                self.create_line(x_of(mz), base, x_of(mz), y, fill=PREDICTED, width=3)
+                self.create_text(x_of(mz), y - 2, anchor="s", text=f"{mz:.4f}", fill=PREDICTED, font=SMALL)
 
 
 class MirrorPlot(tk.Canvas):
@@ -161,6 +169,42 @@ class MirrorPlot(tk.Canvas):
                      lambda share: middle - share * half - 2, "s", limit=4)
         _label_peaks(self, list(zip(predicted["mz"], predicted["intensity"])), x_of,
                      lambda share: middle + share * half + 2, "n", limit=4)
+
+
+class RowTable(ttk.Frame):
+    """A Treeview of rows with a payload each, and a message in place of an empty table."""
+
+    def __init__(self, master, columns, on_select):
+        super().__init__(master, padding=4)
+        self.on_select = on_select
+        self.payloads = {}
+        self.tree = ttk.Treeview(self, columns=[c[0] for c in columns], show="headings", selectmode="browse")
+        for name, title, width, anchor in columns:
+            self.tree.heading(name, text=title)
+            self.tree.column(name, width=width, anchor=anchor, stretch=anchor == "w")
+        scroll = ttk.Scrollbar(self, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scroll.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        self.message = ttk.Label(self, foreground=MUTED, wraplength=380, justify="center", background="white")
+        self.tree.bind("<<TreeviewSelect>>", lambda _e: self._selected())
+
+    def fill(self, rows, empty_message=""):
+        """rows: (values, payload) pairs."""
+        self.tree.delete(*self.tree.get_children())
+        self.payloads = {}
+        for values, payload in rows:
+            self.payloads[self.tree.insert("", "end", values=values)] = payload
+        if rows:
+            self.message.place_forget()
+        else:
+            self.message.configure(text=empty_message)
+            self.message.place(relx=0.5, rely=0.5, anchor="center")
+
+    def _selected(self):
+        selected = self.tree.selection()
+        if selected:
+            self.on_select(self.payloads.get(selected[0]))
 
 
 class ToolChooser(ttk.LabelFrame):

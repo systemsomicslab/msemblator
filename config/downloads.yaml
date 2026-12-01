@@ -111,7 +111,7 @@ assets:
     members: '{zenodo_root}/models/formula/'
     strip: '{zenodo_root}/'
     destination: '.'
-    installed: ['models/formula/pipeline_fiddle_score.pkl', 'models/formula/msfinder_msbuddy_fiddle/xgbranker_final_all.pkl']
+    installed: ['models/formula/pipeline_fiddle_score.pkl', 'models/formula/msfinder_msbuddy_fiddle/lgbmranker_final_all.pkl']
     license: '{zenodo_license}'
 
   models_structure_glacier:
@@ -122,7 +122,7 @@ assets:
     members: '{zenodo_root}/models/structure/msfinder_glacier_metfrag/'
     strip: '{zenodo_root}/'
     destination: '.'
-    installed: ['models/structure/msfinder_glacier_metfrag/xgbranker_final_all.pkl']
+    installed: ['models/structure/msfinder_glacier_metfrag/catboostranker_cv_leader_trial_32.pkl']
     license: '{zenodo_license}'
 
   # --- compound libraries (MS-Emblator Zenodo record) -------------------------------

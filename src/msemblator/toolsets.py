@@ -42,11 +42,14 @@ TOOLS = {
         "msfinder": Tool("msfinder", "MS-FINDER", ("pipeline_msfinder_structure_score.pkl", "pipeline_msfinder_score_diff.pkl")),
         "sirius": Tool("sirius", "SIRIUS", ("pipeline_csi_fingerid.pkl", "pipeline_csi_fingerid_diff.pkl")),
         "metfrag": Tool("metfrag", "MetFrag", ("pipeline_metfrag_score.pkl", "pipeline_metfrag_score_diff.pkl")),
-        # GLACIER features are passed to the ranker as raw values; any scaling must
-        # be part of the trained ranking model.
-        "glacier": Tool("glacier", "GLACIER"),
+        # One dict {feature: Pipeline} for the GLACIER ranker features (scripts/glacier/fit_glacier_preprocessing.py).
+        "glacier": Tool("glacier", "GLACIER", ("pipeline_glacier_features.pkl",)),
     },
 }
+
+# Entropy only: Cosine / Reverse are computed (mirror plots) but rank like Entropy and add no accuracy.
+GLACIER_RANKING_FEATURES = ["GLACIER_Entropy_Max", "GLACIER_Entropy_Rank", "GLACIER_Entropy_ScoreDiff",
+                            "GLACIER_Candidate_Count"]
 
 TOOLSETS_FILE = paths.CONFIG_DIR / "toolsets.yaml"
 
@@ -86,6 +89,7 @@ class ToolSelection:
     name: str
     tools: tuple[str, ...]            # registry order
     model_subdir: str = "."
+    ranker: str | None = None         # ranking model file in model_dir; None = first of paths.RANKER_MODEL_FILES
 
     @property
     def model_dir(self) -> Path:
@@ -139,7 +143,7 @@ def load_toolsets(path: str | Path | None = None) -> dict:
 def _selection(step: str, name: str, entry: dict) -> ToolSelection:
     wanted = {normalize_tool_name(t) for t in entry["tools"]}
     tools = tuple(t for t in TOOLS[step] if t in wanted)
-    return ToolSelection(step, name, tools, str(entry.get("model_dir") or "."))
+    return ToolSelection(step, name, tools, str(entry.get("model_dir") or "."), entry.get("ranker") or None)
 
 
 def all_selections(step: str, toolsets: dict | None = None) -> list[ToolSelection]:
@@ -251,7 +255,11 @@ def model_assets_missing(selection: ToolSelection) -> list[str]:
     for tool in selection.tools:
         folder = Path(selection.pipeline_dir(tool))
         missing += [str(folder / p) for p in TOOLS[selection.step][tool].pipelines if not (folder / p).exists()]
-    if not any((selection.model_dir / name).exists() for name in paths.RANKER_MODEL_FILES):
+    if selection.ranker:
+        if not (selection.model_dir / selection.ranker).exists():
+            missing.append(f"{selection.model_dir / selection.ranker}: ranking model for "
+                           f"{selection.step} tools {selection.describe()} (ranker in config/toolsets.yaml)")
+    elif not any((selection.model_dir / name).exists() for name in paths.RANKER_MODEL_FILES):
         missing.append(f"{selection.model_dir / paths.RANKER_MODEL_FILES[0]} "
                        f"(or {', '.join(paths.RANKER_MODEL_FILES[1:])}): ranking model for "
                        f"{selection.step} tools {selection.describe()}")
@@ -285,11 +293,13 @@ def ranking_features(selection: ToolSelection) -> list[str]:
     """Feature columns this selection produces for the ranking model (in the model's naming)."""
     adducts = ["adduct_MplusHplus", "adduct_MplusNaplus", "adduct_MplusNH4plus",
                "adduct_MminusHminus", "adduct_MplusClminus", "adduct_MplusFAminusHminus"]
-    scored = sorted(t for t in selection.tools if TOOLS[selection.step][t].pipelines)
+    scored = sorted(t for t in selection.tools if TOOLS[selection.step][t].pipelines and t != "glacier")
     rank = "normalization_rank" if selection.step == FORMULA else "normalized_rank"
     columns = ([f"normalization_score_{t}" for t in scored]
                + [f"normalization_score_diff_{t}" for t in scored]
                + [f"{rank}_{t}" for t in scored])
+    if selection.uses("glacier"):
+        columns += GLACIER_RANKING_FEATURES
     return columns + adducts
 
 

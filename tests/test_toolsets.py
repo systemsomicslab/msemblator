@@ -3,6 +3,7 @@
 Run from the repository root:
     python -m unittest discover -s tests -t .
 """
+import copy
 import io
 import sys
 import tempfile
@@ -125,7 +126,8 @@ class AssetCheckTest(unittest.TestCase):
             for name in toolsets.TOOLS[FORMULA][tool].pipelines:
                 self.touch(base / name)
         self.touch(base / "xgbranker_final_all.pkl")       # ranker of the default combination
-        selection = toolsets.resolve_selection(FORMULA, "fiddle")
+        # Built-in defaults (no ranker set): independent of the ranker chosen in config/toolsets.yaml.
+        selection = toolsets.resolve_selection(FORMULA, "fiddle", toolsets.DEFAULT_TOOLSETS)
         missing = toolsets.missing_assets(selection)
         self.assertEqual(len(missing), 1)
         self.assertIn(str(base / "msfinder_msbuddy_fiddle" / "xgbranker_final_all.pkl"), missing[0])
@@ -134,6 +136,21 @@ class AssetCheckTest(unittest.TestCase):
         # SIRIUS is not needed for this combination.
         (self.dirs["SIRIUS_DIR"] / "sirius.exe").unlink()
         self.assertEqual(toolsets.missing_assets(selection), [])
+
+    def test_ranker_named_in_toolsets_is_used(self):
+        base = self.dirs["FORMULA_MODEL_DIR"] / "msfinder_msbuddy_fiddle"
+        self.touch(base / "xgbranker_final_all.pkl")
+        self.touch(base / "catboostranker_final_all.pkl")
+        settings = copy.deepcopy(toolsets.DEFAULT_TOOLSETS)
+        settings[FORMULA]["combinations"]["fiddle"]["ranker"] = "catboostranker_final_all.pkl"
+        selection = toolsets.resolve_selection(FORMULA, "fiddle", settings)
+        self.assertEqual(paths.find_ranker_model(selection.model_dir, selection.ranker),
+                         base / "catboostranker_final_all.pkl")
+        self.assertEqual(paths.find_ranker_model(selection.model_dir), base / "xgbranker_final_all.pkl")
+        (base / "catboostranker_final_all.pkl").unlink()
+        self.assertTrue(any("catboostranker_final_all.pkl" in m for m in toolsets.model_assets_missing(selection)))
+        with self.assertRaises(FileNotFoundError):
+            paths.find_ranker_model(selection.model_dir, selection.ranker)
 
     def test_pipelines_in_the_combination_folder_win(self):
         selection = toolsets.resolve_selection(FORMULA, "fiddle")
@@ -271,6 +288,40 @@ class GlacierJoinTest(unittest.TestCase):
         self.assertNotIn("glacier_structure_2", summary.columns)
         merged = add_glacier_features(wide, features, "GLACIER_Entropy_Rank", name_adduct).set_index("Short_InChIKey")
         self.assertEqual(merged.loc["DDDDDDDDDDDDDD", "Used_tools"], "")
+
+    def test_glacier_features_are_scaled_with_the_pipelines(self):
+        from sklearn.preprocessing import FunctionTransformer
+        from msemblator.summaries.glacier_struc_summary import add_glacier_features, transform_glacier_features
+
+        pipelines = {"GLACIER_Entropy_Max": FunctionTransformer(lambda x: x * 10),
+                     "GLACIER_Entropy_Rank": FunctionTransformer(lambda x: 1 / x),
+                     "GLACIER_Candidate_Count": FunctionTransformer(lambda x: x + 100)}
+        wide = pd.DataFrame({"filename": ["1"], "adduct": ["[M-H]-"], "Short_InChIKey": ["BBBBBBBBBBBBBB"],
+                             "SMILES": ["CB"], "Used_tools": ["MS-FINDER_Rank:1"]})
+        features = pd.DataFrame({
+            "filename": ["1", "1"], "Short_InChIKey": ["AAAAAAAAAAAAAA", "DDDDDDDDDDDDDD"], "SMILES": ["CA", "CD"],
+            "GLACIER_Entropy_Max": [0.7, np.nan], "GLACIER_Entropy_Rank": pd.array([2, pd.NA], dtype="Int64"),
+            "GLACIER_Candidate_Count": [2, 2]})
+        name_adduct = pd.DataFrame({"filename": ["1"], "adduct": ["[M-H]-"]})
+        merged = add_glacier_features(wide, features, "GLACIER_Entropy_Rank", name_adduct,
+                                      pipelines).set_index("Short_InChIKey")
+
+        self.assertAlmostEqual(merged.loc["AAAAAAAAAAAAAA", "GLACIER_Entropy_Max"], 7.0)
+        self.assertAlmostEqual(merged.loc["AAAAAAAAAAAAAA", "GLACIER_Entropy_Rank"], 0.5)
+        self.assertEqual(merged.loc["AAAAAAAAAAAAAA", "Used_tools"], "GLACIER_Rank:2")   # raw rank
+        self.assertTrue(pd.isna(merged.loc["DDDDDDDDDDDDDD", "GLACIER_Entropy_Max"]))     # missing stays NaN
+        self.assertEqual(merged.loc["BBBBBBBBBBBBBB", "GLACIER_Candidate_Count"], 102)    # per-query, scaled
+        with self.assertRaisesRegex(ValueError, "GLACIER_Cosine_Max"):
+            transform_glacier_features(features, {"GLACIER_Cosine_Max": pipelines["GLACIER_Entropy_Max"]})
+
+    def test_glacier_selection_needs_the_pipeline_file(self):
+        glacier = toolsets.resolve_selection(STRUCTURE, "glacier")
+        self.assertEqual([c for c in toolsets.ranking_features(glacier) if c.startswith("GLACIER_")],
+                         ["GLACIER_Entropy_Max", "GLACIER_Entropy_Rank", "GLACIER_Entropy_ScoreDiff",
+                          "GLACIER_Candidate_Count"])
+        self.assertNotIn("normalization_score_glacier", toolsets.ranking_features(glacier))
+        self.assertTrue(any(m.endswith("pipeline_glacier_features.pkl") for m in toolsets.model_assets_missing(glacier))
+                        or (Path(glacier.pipeline_dir("glacier")) / "pipeline_glacier_features.pkl").exists())
 
 
 class CliToolOptionTest(unittest.TestCase):

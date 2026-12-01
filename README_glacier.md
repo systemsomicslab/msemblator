@@ -21,7 +21,8 @@ needs a ranking model trained for the combination, which does not exist yet.
 The default combination (MS-FINDER, SIRIUS, MetFrag, `models/structure`) is
 unchanged, and GLACIER features are never given to its model.
 
-What it does not do yet: train a ranker or normalize the features.
+The spectral search writes raw features. The NIST26 fitting script below produces a
+reusable transformation and a GLACIER-only candidate scorer.
 
 ## Quick start
 
@@ -412,6 +413,52 @@ Other columns:
 | `reference_Short_InChIKey`, `TF` | Only with `--reference`. |
 | `split` | Only with `--split`. |
 
+### Fitting a transformation on NIST26
+
+From the repository root, run:
+
+```powershell
+python scripts/glacier/fit_nist26_transform.py `
+  --input E:\MS-Emblator\data\nist26\tools_result\structure\glacier `
+  --output outputs/nist26_glacier_transform
+```
+
+The script checks the CE10, CE40 and Max columns against the pair-level output.
+It uses the 15 cosine, reverse cosine and weighted entropy features and the candidate
+count. It compares standardization alone, square root for similarities and gaps
+plus log1p for ranks and counts, and empirical quantile maps to uniform or normal
+distributions. All four use median imputation and final standardization. Each
+is evaluated with the same logistic regression. Each query has unit weight,
+shared equally between the labels present and then between candidates of each label.
+The highest pooled out-of-fold Top-1 on five training folds determines the choice,
+with mean reciprocal rank breaking ties. Folds group queries by reference Short
+InChIKey. The final transform and scorer are fit on the supplied train split.
+
+Load the fitted artifacts with the project's scikit-learn 1.6.1 environment:
+
+```python
+from pathlib import Path
+import joblib
+import pandas as pd
+
+out = Path("outputs/nist26_glacier_transform")
+rows = pd.read_csv("glacier_features.csv")
+features = joblib.load(out / "glacier_feature_transform.pkl").transform(rows)
+scores = joblib.load(out / "glacier_candidate_scorer.pkl").decision_function(rows)
+ranked = rows.assign(score=scores).sort_values(
+    ["filename", "score", "Short_InChIKey"], ascending=[True, False, True]
+)
+```
+
+`nist26_glacier_features.pkl` is a pandas candidate table with the three raw
+Max scores, the 16 `transformed_` columns, identifiers, adducts, split and answer
+labels. The transformer accepts rows from `glacier_features.csv` with their original
+column names. Apply it to scored candidate rows before filling missing tool scores.
+`evaluation.csv` contains training-fold comparisons and held-out Top-1/5/10 and
+mean reciprocal rank, with candidate-free queries counted as misses. The adduct
+breakdown uses the measured adduct, including the chloride and formate queries
+searched against the deprotonated library.
+
 ### Joining with MetFrag / MS-FINDER
 
 `integration.merge_with_candidates()` joins the features with a MetFrag /
@@ -586,15 +633,47 @@ tests are in `tests/glacier/`.
   set for every candidate of the query.
 - `structure_summary.csv` gets `glacier_structure_1..5`, ordered by the entropy
   rank (the first similarity if entropy is not computed).
-- The ranker reads the features named in the model. GLACIER features are raw,
-  so any scaling must be part of the trained model.
+- The ranker reads the features named in the model. The 4 GLACIER ranker
+  features are scaled with `models/structure/pipeline_glacier_features.pkl`
+  (in the combination's model folder, or `models/structure`); `Used_tools` and
+  the summary columns keep the raw ranks. See "Ranker preprocessing" below.
+
+### Ranker preprocessing (`pipeline_glacier_features.pkl`)
+
+A dict {feature: sklearn Pipeline}, fitted on the NIST26 train split
+(own-library runs only) by `scripts/glacier/fit_glacier_preprocessing.py`.
+Only the entropy similarity is a ranker feature: cosine and reverse cosine rank
+the candidates like entropy (Spearman 0.92-0.96) and did not change the NIST26
+test Top-1 (0.671 with 4 GLACIER features, 0.670 with 10). They are still
+computed for the mirror plots.
+
+| Feature | Transform |
+|---|---|
+| `GLACIER_Entropy_Max` | clip to [0, 1] -> z-score (as the other tools' scores) |
+| `GLACIER_Entropy_ScoreDiff` | clip to [0, 1] -> sqrt (0 stays 0) |
+| `GLACIER_Entropy_Rank` | 1 - log(rank) / log(R + 1), R = 99.5 % quantile of train ranks |
+| `GLACIER_Candidate_Count` | clip to [1, C] -> log1p -> / log1p(C), C = 99.5 % quantile per query |
+
+Only scored values are transformed; missing values are filled with 0 afterwards,
+which for rank means below the worst rank. Adducts without a GLACIER library
+(`[M+Cl]-`, `[M+FA-H]-`) get no GLACIER features: searching them against the
+`[M-H]-` library did not improve the NIST26 test Top-1 of a ranker.
+
+Training tables built the same way as at run time:
+
+```powershell
+python scripts/glacier/build_structure_training_csv.py `
+  --structure-table outputs/nist26_structure_20ppm/structure_ml_input_train.csv `
+  --glacier-runs <run>/M_minus_H <run>/M_plus_H <run>/M_plus_NH4 <run>/M_plus_Na `
+  --pipelines models/structure/pipeline_glacier_features.pkl `
+  --output structure_train_msfinder_sirius_metfrag_glacier.csv   # add --without-sirius for 3 tools
+```
 
 Still to do for a GLACIER ranker:
 
 - Train the models for `models/structure/msfinder_glacier_metfrag/` and
-  `models/structure/msfinder_sirius_metfrag_glacier/`. The training data must
-  be built the same way as at run time: all GLACIER candidates, joined as
-  above.
+  `models/structure/msfinder_sirius_metfrag_glacier/` from the tables of
+  `build_structure_training_csv.py`.
 - `analysis/make_training_data.py` (local): add GLACIER to `STRUCTURE_FEATURES`
   and the readers.
 - GLACIER libraries for `[M+Cl]-` and `[M+FA-H]-` (MS-Emblator adducts that

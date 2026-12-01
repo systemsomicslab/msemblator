@@ -22,6 +22,7 @@ PARAMETER_LABELS = {
     "default_instrument": "Instrument when unknown",
     "default_collision_energy": "Collision energy (eV) if the MSP has none",
     "override_collision_energy": "Use this energy for every spectrum (ignore the MSP)",
+    "fragments_and_fingerprint": "Fragments and fingerprint for the viewer (slower)",
 }
 SECTION_LABELS = {"formula_prediction": "Formula prediction", "structure_prediction": "Structure prediction"}
 STATUS_TAGS = {downloads.INSTALLED: "ok", downloads.UPDATE: "update", downloads.MISSING: "missing",

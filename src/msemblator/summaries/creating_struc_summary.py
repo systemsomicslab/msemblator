@@ -11,7 +11,7 @@ from msemblator.summaries.msfinder_struc_summary import process_msfinder_output
 from msemblator.summaries.sirius_struc_summary import process_sirius_output
 from msemblator.scoring.struc_score_calc import predict_and_append_rank, aggregate_probability_with_rank, machine_input_generation
 from msemblator.summaries.metfrag_summary import process_metfrag_output
-from msemblator.summaries.glacier_struc_summary import add_glacier_features, glacier_summary_smiles
+from msemblator.summaries.glacier_struc_summary import PIPELINE_FILE, add_glacier_features, glacier_summary_smiles
 
 # Tools of the original workflow; used when no tool selection is given.
 LEGACY_TOOLS = ("msfinder", "sirius", "metfrag")
@@ -78,7 +78,9 @@ def struc_summary(input_msp, msfinder_folder, machine_dir, sirius_folder, metfra
     else:
         score_df = pd.DataFrame(columns=["filename", "adduct", "Short_InChIKey", "SMILES", "Used_tools"])
     if use_glacier:
-        score_df = add_glacier_features(score_df, glacier_features, glacier_rank_column, name_adduct_df)
+        # Local pipeline file installed with MS-Emblator (models/structure, see config/toolsets.yaml).
+        pipelines = joblib.load(os.path.join(pipeline_dir("glacier"), PIPELINE_FILE))
+        score_df = add_glacier_features(score_df, glacier_features, glacier_rank_column, name_adduct_df, pipelines)
     if selection is None:
         calced_score_df = predict_and_append_rank(score_df, ranker_dir)
     else:

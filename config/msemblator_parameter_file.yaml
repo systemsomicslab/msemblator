@@ -44,6 +44,9 @@ structure_prediction:
 
   sirius:
     MS2_ppm: 20
+    # true: also save SIRIUS fragment annotations and the predicted fingerprint for the
+    # GUI (starts the SIRIUS service: about 10 s per run plus about 1 s per spectrum).
+    fragments_and_fingerprint: false
 
   metfrag:
   # MetFrag uses whichever tolerance is larger: absolute (Da) or relative (ppm)

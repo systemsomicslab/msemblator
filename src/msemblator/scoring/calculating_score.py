@@ -31,7 +31,7 @@ def predict_with_ranker(df, machine_dir, selection, label):
     tool combination is refused instead of being given zero-filled columns.
     Features of a tool without output are 0, as before.
     """
-    model_path = find_ranker_model(machine_dir)
+    model_path = find_ranker_model(machine_dir, selection.ranker)
     print(f"{label} ranking model: {model_path}")
     # The models are local files installed with MS-Emblator (models/, see
     # config/toolsets.yaml); pickles from other sources must not be put there.
@@ -171,20 +171,30 @@ def aggregate_probability_with_rank(
         .reset_index(drop=True)
     )
 
+ADDUCT_FEATURE_LIST = ['[M+H]+', '[M+Na]+', '[M+NH4]+', '[M-H]-', '[M+Cl]-', '[M+FA-H]-']
+# Spellings of the formate adduct (as in sirius_free.msp_io; [M+CO2]- is a different ion).
+FORMATE_SPELLINGS = ("[M+CHO2]-", "[M+HCOO]-", "[M+HCO2]-")
+
+
+def add_adduct_features(wide_df):
+    """One-hot adduct columns (adduct_MplusHplus, ...).
+
+    Formate spectra written [M+CHO2]- (as in NIST) count as [M+FA-H]-. Only the
+    one-hot columns use this; the adduct column keeps the MSP spelling, so the
+    results still join with the per-tool summaries on (filename, adduct).
+    """
+    normalized = (wide_df['adduct'].fillna("").astype(str).str.replace(" ", "", regex=False)
+                  .replace({spelling: "[M+FA-H]-" for spelling in FORMATE_SPELLINGS}))
+    for ad in ADDUCT_FEATURE_LIST:
+        ad_norm = ad.replace("+", "plus").replace("-", "minus").replace("[", "").replace("]", "")
+        wide_df[f"adduct_{ad_norm}"] = (normalized == ad).astype(int)
+    return wide_df
+
+
 def formula_machine_input(df):
     df = df.copy()
 
-    df["adduct"] = (
-        df["adduct"]
-        .fillna("")
-        .astype(str)
-        .replace({"[M+CO2]-": "[M+FA-H]-"})
-    )
-
-    adduct_list = [
-        '[M+H]+', '[M+Na]+', '[M+NH4]+',
-        '[M-H]-', '[M+Cl]-', '[M+FA-H]-'
-    ]
+    df["adduct"] = df["adduct"].fillna("").astype(str)
 
     base_columns = ['filename', 'adduct', 'formula']
     score_cols = ["Score_NZ", "Score_NZ_diff", "normalized_rank"]
@@ -228,22 +238,4 @@ def formula_machine_input(df):
         how='left'
     )
 
-    for ad in adduct_list:
-        ad_norm = (
-            ad.replace("+", "plus")
-              .replace("-", "minus")
-              .replace("[", "")
-              .replace("]", "")
-        )
-        col_name = f"adduct_{ad_norm}"
-
-        wide_df[col_name] = (
-            wide_df['adduct']
-            .str.replace("+", "plus", regex=False)
-            .str.replace("-", "minus", regex=False)
-            .str.replace("[", "", regex=False)
-            .str.replace("]", "", regex=False)
-            == ad_norm
-        ).astype(int)
-
-    return wide_df
+    return add_adduct_features(wide_df)

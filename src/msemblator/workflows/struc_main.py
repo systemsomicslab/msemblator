@@ -17,7 +17,37 @@ from msemblator.chemistry.converting_data_type import modify_msfinder_config_in_
 from msemblator.utils.struc_utility import clear_folder, clear_folder_except, save_file, generate_unique_filename
 from msemblator.scoring.struc_score_normalization import ClippingTransformer
 from msemblator.paths import METFRAG_DIR, METFRAG_CONFIG_DIR, LIBRARY_DIR, MSFINDER_DIR, MSFINDER_CONFIG_DIR, PARAMETER_FILE, SIRIUS_DIR, STRUCTURE_MODEL_DIR, WORK_DIR, ensure_runtime_directories
-from msemblator import toolsets
+from msemblator import fragments, toolsets
+
+
+def collect_fragments(result_score_df, selection, config, msp_folder, metfrag_dir, sirius_outputdir, sirius_path,
+                      sirius_ok):
+    """Fragment tables for the GUI; a failure here never fails the analysis."""
+    tables = {}
+    try:
+        wanted = fragments.wanted_candidates(result_score_df)
+        parts = []
+        if selection.uses("msfinder"):
+            parts.append(fragments.msfinder_fragments(msp_folder))
+        if selection.uses("metfrag"):
+            parts.append(fragments.metfrag_fragments(metfrag_dir))
+        sirius_options = (config.get("structure_prediction") or {}).get("sirius") or {}
+        if selection.uses("sirius") and sirius_ok and sirius_options.get("fragments_and_fingerprint"):
+            print("SIRIUS fragments and fingerprint start")
+            start = time.time()
+            sirius_wanted = fragments.wanted_candidates(result_score_df, fragments.SIRIUS_TOP_CANDIDATES, "SIRIUS")
+            sirius_fragments, fingerprints = fragments.sirius_annotations(
+                sirius_path, os.path.join(sirius_outputdir, "sirius_project.sirius"), sirius_wanted)
+            parts.append(sirius_fragments)
+            tables["sirius_fingerprints"] = fingerprints
+            print(f"SIRIUS fragments and fingerprint complete ({time.time() - start:.0f} s)")
+        parts = [p for p in parts if not p.empty]
+        if parts:
+            tables["structure_fragments"] = fragments.keep_wanted(pd.concat(parts, ignore_index=True), wanted)
+    except Exception as e:
+        logging.warning(f"Fragment annotations for the GUI were not saved: {e}")
+    return tables
+
 
 # Clear required folders
 def structure_elucidation(input_msp, summary_output_dir, name_df, selection=None):
@@ -102,6 +132,9 @@ def structure_elucidation(input_msp, summary_output_dir, name_df, selection=None
                         line = f'FragmentPeakMatchAbsoluteMassDeviation = {config["structure_prediction"]["metfrag"]["MS2_Da"]}\n'
                     elif line.startswith('FragmentPeakMatchRelativeMassDeviation'):
                         line = f'FragmentPeakMatchRelativeMassDeviation = {config["structure_prediction"]["metfrag"]["MS2_ppm"]}\n'
+                    elif line.startswith('MetFragCandidateWriter'):
+                        # XLS for the ranking, PSV with the fragment SMILES for the GUI (one run writes both).
+                        line = 'MetFragCandidateWriter = XLS,FragmentSmilesPSV\n'
                     file.write(line)
 
             # Use the template carrying the YAML tolerances written above.
@@ -160,6 +193,8 @@ def structure_elucidation(input_msp, summary_output_dir, name_df, selection=None
             input_msp, msfinder_folder, machine_dir, sirius_outputdir, metfrag_run_dir, top_n=100, summary_n=config['structure_prediction']['msemblator_output_records'],
             glacier_features=glacier_features, glacier_rank_column=glacier_rank_column, selection=selection
         )
+        fragment_tables = collect_fragments(result_score_df, selection, config, msp_folder, metfrag_run_dir,
+                                            sirius_outputdir, sirius_path, "SIRIUS" not in failed_steps)
         result_score_df = pd.merge(name_df, result_score_df, left_on = "Updated_NAME", right_on = "filename")
         result_score_df.drop(columns=["Updated_NAME", "filename"], inplace=True)
         result_score_df.rename(columns={"Original_NAME":"filename"},inplace=True)
@@ -176,6 +211,9 @@ def structure_elucidation(input_msp, summary_output_dir, name_df, selection=None
         if glacier_spectra is not None and not glacier_spectra.empty:
             spectra_file = write_glacier_spectra(glacier_spectra, name_df, summary_output_dir)
             logging.info(f"GLACIER predicted spectra saved as: {spectra_file}")
+        for stem, table in fragment_tables.items():
+            if not table.empty:
+                logging.info(f"Saved {fragments.write_table(table, name_df, summary_output_dir, stem)}")
     except Exception as e:
         # Without a summary there is no structure result, so stop here.
         logging.error(f"Summary generation failed: {e}")

@@ -40,6 +40,10 @@ def print_tool_combinations(toolsets_file=None):
 
 def main():
     _register_pickle_helpers()
+    # SIRIUS and MetFrag (Java) log in the Windows locale, which shows garbled in the run log; use English.
+    java_options = os.environ.get("JAVA_TOOL_OPTIONS", "")
+    if "user.language" not in java_options:
+        os.environ["JAVA_TOOL_OPTIONS"] = f"{java_options} -Duser.language=en -Duser.country=US".strip()
     parser = argparse.ArgumentParser(
         prog="msemblator",
         formatter_class=argparse.RawDescriptionHelpFormatter,

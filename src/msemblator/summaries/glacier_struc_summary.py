@@ -8,10 +8,12 @@ MetFrag / MS-FINDER / SIRIUS candidates on (filename, Short_InChIKey):
 - candidates of either side are kept; GLACIER-only candidates are added;
 - GLACIER columns are 0 for candidates GLACIER did not score (as for the other
   tools), except GLACIER_Candidate_Count, which describes the query;
-- the features are raw. Scaling belongs to the trained ranking model.
+- the ranker features are scaled with pipeline_glacier_features.pkl
+  (transform_glacier_features); Used_tools and the summary columns use the raw ranks.
 """
 import os
 
+import numpy as np
 import pandas as pd
 
 from msemblator.glacier.features import CANDIDATE_COUNT
@@ -19,6 +21,26 @@ from msemblator.scoring.struc_score_calc import add_adduct_columns
 
 TOOL_NAME = "glacier"
 SUMMARY_COLUMNS = 5
+PIPELINE_FILE = "pipeline_glacier_features.pkl"
+
+
+def transform_glacier_features(features, pipelines):
+    """Scale the GLACIER ranker features with pipelines ({column: Pipeline}).
+
+    Only scored values are transformed; missing values stay NaN (the ranker fills them with 0).
+    """
+    missing = [c for c in pipelines if c not in features]
+    if missing:
+        raise ValueError(f"GLACIER features needed by {PIPELINE_FILE} are missing: {', '.join(missing)}. "
+                         "Check similarities in config/glacier.yaml.")
+    out = features.copy()
+    for column, pipe in pipelines.items():
+        values = out[column].astype(float)
+        scored = values.notna()
+        if scored.any():
+            values[scored] = np.asarray(pipe.transform(values[scored].to_frame()), dtype=float).ravel()
+        out[column] = values
+    return out
 
 
 def glacier_rank_column(config) -> str:
@@ -90,8 +112,12 @@ def glacier_summary_smiles(features, rank_column, summary_smiles_df):
     return summary_smiles_df.merge(pivot.reset_index(), on="filename", how="outer")
 
 
-def add_glacier_features(wide_df, features, rank_column, name_adduct_df):
-    """Outer join of the GLACIER features with the structure ranking input (one row per candidate)."""
+def add_glacier_features(wide_df, features, rank_column, name_adduct_df, pipelines=None):
+    """Outer join of the GLACIER features with the structure ranking input (one row per candidate).
+
+    pipelines ({column: Pipeline}, from PIPELINE_FILE) scales the features after the raw
+    rank has been written to Used_tools; None keeps them raw.
+    """
     if features is None or features.empty:
         return wide_df
     glacier_columns = [c for c in features.columns if c.startswith("GLACIER_")]
@@ -100,6 +126,8 @@ def add_glacier_features(wide_df, features, rank_column, name_adduct_df):
     glacier = glacier.rename(columns={"SMILES": "SMILES_glacier"})
     rank = glacier[rank_column]
     glacier["Used_tools_glacier"] = ["" if pd.isna(r) else f"GLACIER_Rank:{int(r)}" for r in rank]
+    if pipelines is not None:
+        glacier = transform_glacier_features(glacier, pipelines)
 
     left = wide_df.copy()
     left["filename"] = left["filename"].astype(str)
@@ -109,7 +137,7 @@ def add_glacier_features(wide_df, features, rank_column, name_adduct_df):
     # Adduct of GLACIER-only candidates comes from the input MSP, as for the other tools.
     adducts = (name_adduct_df.assign(filename=name_adduct_df["filename"].astype(str))
                .drop_duplicates("filename").set_index("filename")["adduct"]
-               .fillna("").astype(str).replace({"[M+CO2]-": "[M+FA-H]-"}))
+               .fillna("").astype(str))
     merged["adduct"] = merged["adduct"].where(merged["adduct"].notna(), merged["filename"].map(adducts))
 
     if "SMILES" in merged:

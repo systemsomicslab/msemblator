@@ -54,21 +54,28 @@ The tools above are the default combination. FIDDLE (formula) and GLACIER
 
 ### Python and conda
 
-One of:
+Nothing has to be installed beforehand. The launchers use what the PC already
+has:
 
-- [Miniconda](https://docs.conda.io/projects/miniconda/) or Anaconda
-  (recommended). The launchers create the `msemblator` environment with
-  Python 3.12 and Java 21.
+- conda ([Miniforge](https://conda-forge.org/download/), Miniconda or
+  Anaconda): the `msemblator` environment with Python 3.12 and Java 21.
 - [Python 3.12](https://www.python.org/downloads/) without conda (3.10 and
   3.11 also work; 3.13 does not, because numpy 1.26 and RDKit 2023.9 have no
-  packages for it). The launchers then create a venv in `.venv`.
+  packages for it): a venv in `.venv`.
+- neither: the launchers download
+  [micromamba](https://mamba.readthedocs.io/en/latest/installation/micromamba-installation.html)
+  (one 12 MB program, no installation, no administrator rights) into `.mamba`
+  and make the same environment as with conda there.
 
-See [Installation](#installation).
+The environment comes from conda-forge only, so it is free to use in companies
+as well (Anaconda's `defaults` channel is not used). See
+[Installation](#installation).
 
 ### Java
 
-MetFrag requires Java 21 or newer. The conda environment includes it; with a
-venv, install it separately (e.g. from [Adoptium](https://adoptium.net/)).
+MetFrag requires Java 21 or newer. The conda and micromamba environments
+include it; with a venv, install it separately (e.g. from
+[Adoptium](https://adoptium.net/)).
 
 ```powershell
 java --version
@@ -116,24 +123,30 @@ maintain it:
 .\msemblator.cmd --help              # the command line
 ```
 
-The environment is made in one of two ways:
+The environment is made in one of three ways:
 
-| | conda (recommended) | Python venv (no conda) |
-| --- | --- | --- |
-| Needs | [Miniconda](https://docs.conda.io/projects/miniconda/) or Anaconda | [Python 3.12](https://www.python.org/downloads/) (3.10 and 3.11 also work; 3.13 does not), and Java 21 or newer for MetFrag (e.g. [Adoptium](https://adoptium.net/)) |
-| Used when | conda is installed | conda is not installed, or `MSEMBLATOR_USE_VENV=1` is set |
-| Environment | conda environment `msemblator` from `environment.yml` (includes Java 21) | `.venv` in the repository, with `pip install -e . -r requirements-extras.txt` |
+| | conda | Python venv | micromamba |
+| --- | --- | --- | --- |
+| Used when | conda is installed ([Miniforge](https://conda-forge.org/download/), Miniconda or Anaconda) | no conda, but Python 3.10–3.12 ([3.12](https://www.python.org/downloads/) recommended); or `MSEMBLATOR_USE_VENV=1` | neither of them; or `.mamba\micromamba.exe` exists from an earlier start (it then comes first); or `MSEMBLATOR_USE_MICROMAMBA=1` |
+| Needs | conda | Python, and Java 21 or newer for MetFrag (e.g. [Adoptium](https://adoptium.net/)) | nothing (internet access for the first start) |
+| Environment | conda environment `msemblator` from `environment.yml` (includes Java 21) | `.venv` with `pip install -e . -r requirements-extras.txt` | `.mamba\env` from `environment.yml` (includes Java 21) |
 
 - The first start creates the environment (about 10 minutes, 2–3 GB) and
   downloads the FIDDLE weights.
+- Without conda and Python, the first start also downloads micromamba 2.10.0
+  from its [official releases](https://github.com/mamba-org/micromamba-releases)
+  (checked against its SHA-256) and a small Python 3.12 for the launcher
+  (`.mamba\launcher`). Everything stays in the `.mamba` folder; deleting the
+  folder removes it. Behind a proxy, set `HTTPS_PROXY` first.
 - Later starts check `environment.yml`, `requirements.txt`,
   `requirements-extras.txt`, `envs/glacier/requirements-glacier.txt` and
   `pyproject.toml`; when one of them changed (e.g. after `git pull`), the
-  environment is updated first. Close other MS-Emblator windows before that.
+  environment is updated first (micromamba makes it again, reusing the
+  downloaded packages). Close other MS-Emblator windows before that.
 - The launchers run MS-Emblator inside the environment, without `PYTHONPATH`
   or user site-packages from other programs.
-- `MSEMBLATOR_ENV_NAME` (conda) or `MSEMBLATOR_VENV_DIR` (venv) selects another
-  environment.
+- `MSEMBLATOR_ENV_NAME` (conda), `MSEMBLATOR_MAMBA_DIR` (micromamba) or
+  `MSEMBLATOR_VENV_DIR` (venv) selects another environment.
 
 By hand, the same environment is, with conda:
 
@@ -157,10 +170,11 @@ msemblator --help
 `-h` is a short form of `--help`. The help lists the modes, every argument, the
 SIRIUS login requirement, and example commands.
 
-The environment installs MS-Emblator in editable mode from this folder, so keep
-the repository where it is. After moving it, delete the environment
-(`conda env remove -n msemblator`, or the `.venv` folder) and start a launcher
-again.
+The environment installs MS-Emblator in editable mode from this folder. When the
+repository is moved or renamed, the next start of a launcher notices it and
+updates the environment for the new place (micromamba makes it again, reusing
+the downloaded packages). Desktop and Start menu shortcuts still point to the
+old place; create them again (`.\scripts\create_shortcut.cmd`).
 
 ## Runtime assets
 
@@ -621,17 +635,24 @@ Use the launchers, which run MS-Emblator inside its environment:
 .\msemblator.cmd --help
 ```
 
-Or activate the environment first (`conda activate msemblator`, or
-`.\.venv\Scripts\Activate.ps1` for the venv).
+Or activate the environment first (`conda activate msemblator`,
+`.\.venv\Scripts\Activate.ps1` for the venv, or
+`.\.mamba\micromamba.exe run -r .mamba -p .mamba\env msemblator --help` for
+micromamba).
 
 ### The launcher stops while creating or updating the environment
 
 - Close every MS-Emblator window and start again; the next start continues.
-- `Neither conda nor Python 3.12 was found`: install Miniconda or Python 3.12
-  (see [Requirements](#requirements)).
-- With a venv, `WinError 206` (file name too long) means PyTorch's folders do
-  not fit under the repository path: set `MSEMBLATOR_VENV_DIR` to a short
-  folder such as `C:\msemblator-venv`, or enable long paths in Windows.
+- `Downloading micromamba failed`: check the internet connection (behind a
+  proxy, set `HTTPS_PROXY`), or install
+  [Miniforge](https://conda-forge.org/download/) and start again.
+- `WinError 206` (file name too long) means PyTorch's folders do not fit under
+  the repository path: set `MSEMBLATOR_VENV_DIR` (venv) or
+  `MSEMBLATOR_MAMBA_DIR` (micromamba) to a short folder such as
+  `C:\msemblator-env`, or enable long paths in Windows.
+- To start from scratch, delete the environment (`conda env remove -n
+  msemblator`, the `.venv` folder or the `.mamba` folder) and start a launcher
+  again.
 
 ### A tool combination is *Not ready*
 
@@ -654,7 +675,10 @@ the [runtime asset layout](#runtime-assets). In particular, check:
 
 ### MetFrag does not start
 
-Run `java --version` and confirm that Java 21 or newer is available on `PATH`.
+With the launchers in the conda or micromamba environment, Java 21 comes with
+the environment. With a venv, run `java --version` and confirm that Java 21 or
+newer is available on `PATH`; a `JAVA_HOME` that points to an older Java is
+used first.
 Also confirm that `MetFragCommandLine-2.5.0.jar` is in `external/metfrag/`.
 
 ### SIRIUS stops with `Login ERROR`

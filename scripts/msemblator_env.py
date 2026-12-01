@@ -3,22 +3,24 @@
 Started by msemblator_gui.cmd and msemblator.cmd (scripts/find_runtime.cmd picks
 the kind of environment), so it works before the environment exists:
 
-    python scripts/msemblator_env.py --conda <conda.exe> COMMAND    conda environment (environment.yml)
-    python scripts/msemblator_env.py --venv COMMAND                 Python venv in .venv
+    python scripts/msemblator_env.py --conda <conda.exe> COMMAND             conda environment (environment.yml)
+    python scripts/msemblator_env.py --micromamba <micromamba.exe> COMMAND   environment.yml in .mamba\\env
+    python scripts/msemblator_env.py --venv COMMAND                          Python venv in .venv
 
     COMMAND: setup | gui | cli ARGS | status
 
 Everything (MS-Emblator, msbuddy, FIDDLE with CPU PyTorch, GLACIER) runs in this
 one environment. It is created on first use, and updated when environment.yml,
 requirements.txt, requirements-extras.txt, envs/glacier/requirements-glacier.txt
-or pyproject.toml change (their SHA-256 is kept in the environment folder,
-msemblator_env.json). The FIDDLE model weights are downloaded once.
+or pyproject.toml change, or when the repository folder was moved (their SHA-256
+and the folder are kept in the environment folder, msemblator_env.json). The
+FIDDLE model weights are downloaded once.
 
-conda brings Java 21 for MetFrag along; with a venv, Java 21 or newer must be
-installed separately (only MetFrag needs it).
+conda and micromamba bring Java 21 for MetFrag along; with a venv, Java 21 or
+newer must be installed separately (only MetFrag needs it).
 
-MSEMBLATOR_ENV_NAME (conda) and MSEMBLATOR_VENV_DIR (venv) choose another
-environment, e.g. for tests.
+MSEMBLATOR_ENV_NAME (conda), MSEMBLATOR_MAMBA_DIR (micromamba) and
+MSEMBLATOR_VENV_DIR (venv) choose another environment, e.g. for tests.
 """
 from __future__ import annotations
 
@@ -82,6 +84,14 @@ def write_state(folder: Path, kind: str):
         "updated_at": datetime.now().isoformat(timespec="seconds")}, indent=2), encoding="utf-8")
 
 
+def up_to_date(folder: Path) -> bool:
+    """Same environment files, and the same repository folder: the editable install
+    (pip install -e .) points at the folder, so a moved repository needs an update."""
+    state = read_state(folder)
+    return (state.get("fingerprint") == fingerprint()
+            and os.path.normcase(state.get("repository", "")) == os.path.normcase(str(ROOT)))
+
+
 def msfiddle_weights_missing() -> bool:
     match = re.search(r"^\s*msfiddle(?:\[[^\]]*\])?\s*==\s*([\w.]+)", EXTRAS_FILE.read_text(encoding="utf-8"), re.M)
     if not match:
@@ -131,8 +141,8 @@ class CondaRuntime:
             env = self.find()
             if env is None:
                 raise SystemExit(f"The environment '{self.name}' was not found after it was created.")
-        elif read_state(env).get("fingerprint") != fingerprint():
-            say(f"Updating the MS-Emblator environment '{self.name}' (environment files changed).")
+        elif not up_to_date(env):
+            say(f"Updating the MS-Emblator environment '{self.name}' (environment files changed or folder moved).")
             say("Close other MS-Emblator windows first. This can take several minutes.")
             say()
             if run([self.conda, "env", "update", "-f", str(ENV_FILE), "-n", self.name]) != 0:
@@ -140,6 +150,56 @@ class CondaRuntime:
                                  "Close every MS-Emblator window and start again.")
         write_state(env, self.kind)
         return env
+
+
+class MicromambaRuntime:
+    """environment.yml made with micromamba (one downloaded .exe, no installation) in
+    .mamba\\env, for PCs without conda or Python. scripts/find_runtime.cmd downloads
+    micromamba and a small Python (.mamba\\launcher) that runs this script."""
+
+    kind = "micromamba"
+
+    def __init__(self, micromamba: str):
+        self.micromamba = micromamba
+        self.root = Path(os.environ.get("MSEMBLATOR_MAMBA_DIR") or ROOT / ".mamba")
+        self.prefix = self.root / "env"
+
+    def find(self) -> Path | None:
+        return self.prefix if (self.prefix / "conda-meta").is_dir() else None
+
+    def describe(self) -> str:
+        return f"micromamba environment {self.prefix}"
+
+    def python(self, *args, windowed=False) -> list:
+        return [self.micromamba, "run", "-r", str(self.root), "-p", str(self.prefix),
+                "pythonw" if windowed else "python", *args]
+
+    def ensure(self) -> Path:
+        env = self.find()
+        if env is None or not up_to_date(env):
+            if env is None:
+                say(f"Creating the MS-Emblator environment in {self.prefix} (micromamba, environment.yml).")
+                say("This happens once and takes about 10 minutes (about 3 GB of downloads and disk).")
+            else:
+                # A conda environment has its own path written into it, so a moved one is made again.
+                say(f"Making the MS-Emblator environment in {self.prefix} again "
+                    "(environment files changed or folder moved). Downloaded packages are reused.")
+                say("Close other MS-Emblator windows first.")
+                try:
+                    shutil.rmtree(env)
+                except OSError as error:
+                    raise SystemExit(f"The old environment could not be removed ({error}). "
+                                     "Close every MS-Emblator window and start again.")
+            say()
+            if run([self.micromamba, "create", "-y", "--no-rc", "-r", str(self.root), "-p", str(self.prefix),
+                    "-f", str(ENV_FILE)]) != 0:
+                raise SystemExit("Creating the environment failed (see above). Start again to retry. "
+                                 "If the error says a file name is too long (WinError 206), set MSEMBLATOR_MAMBA_DIR "
+                                 "to a short folder such as C:\\msemblator-mamba, or enable long paths in Windows.")
+            write_state(self.prefix, self.kind)
+        # MetFrag finds Java through JAVA_HOME (conda's openjdk); set it even if activation does not.
+        os.environ["JAVA_HOME"] = str(self.prefix / "Library" / "lib" / "jvm")
+        return self.prefix
 
 
 class VenvRuntime:
@@ -176,9 +236,9 @@ class VenvRuntime:
             say()
             if run([sys.executable, "-m", "venv", str(self.folder)]) != 0:
                 raise SystemExit("Creating the venv failed (see above).")
-        if fresh or read_state(self.folder).get("fingerprint") != fingerprint():
+        if fresh or not up_to_date(self.folder):
             if not fresh:
-                say(f"Updating the MS-Emblator environment in {self.folder} (environment files changed).")
+                say(f"Updating the MS-Emblator environment in {self.folder} (environment files changed or folder moved).")
                 say("Close other MS-Emblator windows first.")
             python = str(self._bin("python"))
             steps = [[python, "-m", "pip", "install", "--upgrade", "pip"],
@@ -236,8 +296,7 @@ def status(runtime) -> int:
     folder = runtime.find()
     say(f"environment : {runtime.describe()} -> {folder or 'not created yet'}")
     if folder is not None:
-        up_to_date = read_state(folder).get("fingerprint") == fingerprint()
-        say(f"up to date  : {'yes' if up_to_date else 'no (updated at the next start)'}")
+        say(f"up to date  : {'yes' if up_to_date(folder) else 'no (updated at the next start)'}")
     say(f"FIDDLE weights: {'missing (downloaded at the next start)' if msfiddle_weights_missing() else 'found'}")
     return 0
 
@@ -246,6 +305,8 @@ def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["--conda"] and len(argv) >= 3:
         runtime, argv = CondaRuntime(argv[1]), argv[2:]
+    elif argv[:1] == ["--micromamba"] and len(argv) >= 3:
+        runtime, argv = MicromambaRuntime(argv[1]), argv[2:]
     elif argv[:1] == ["--venv"] and len(argv) >= 2:
         runtime, argv = VenvRuntime(), argv[1:]
     else:

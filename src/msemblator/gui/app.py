@@ -28,7 +28,12 @@ from tkinter import filedialog, messagebox, ttk
 from msemblator import paths, toolsets
 from msemblator.gui import backend, settings as gui_settings
 from msemblator.gui.dialogs import FiddleSetupDialog, ParametersDialog, SetupDialog
-from msemblator.gui.widgets import ACCENT, MUTED, NG_COLOR, TOOL_LABELS, MirrorPlot, SpectrumView, ToolChooser
+from msemblator.gui.widgets import (ACCENT, MUTED, NG_COLOR, TOOL_LABELS, MirrorPlot, RowTable, SpectrumView,
+                                    ToolChooser)
+
+FRAGMENT_TOOLS = ("MS-FINDER", "MetFrag", "SIRIUS")
+SIRIUS_OFF = ("Turn on Settings > Analysis parameters > Structure prediction > SIRIUS > "
+              "'Fragments and fingerprint for the viewer' and run again with SIRIUS among the structure tools.")
 
 try:   # drag and drop of files (optional package)
     from tkinterdnd2 import DND_FILES, TkinterDnD
@@ -51,7 +56,8 @@ class App:
         self.run_started = 0.0
         self.structure_image = None
         self.predictions: list = []
-        self.stored = gui_settings.load_settings() if remember else dict(gui_settings.DEFAULTS)
+        self.current_smiles = None
+        self.stored =gui_settings.load_settings() if remember else dict(gui_settings.DEFAULTS)
 
         root.title(APP_TITLE)
         root.geometry(self.stored.get("geometry") or "1320x860")
@@ -286,8 +292,25 @@ class App:
         self.structure_canvas.pack(fill="both", expand=True)
         self.structure_caption = ttk.Label(image_box, foreground=MUTED, wraplength=260, justify="left")
         self.structure_caption.pack(anchor="w", pady=(2, 0))
-        mirror_box = ttk.Frame(detail)
-        mirror_box.pack(side="left", fill="both", expand=True, padx=(8, 0))
+        # GLACIER mirror plot, the fragments each tool explains and the SIRIUS fingerprint, as tabs.
+        self.detail_tabs = ttk.Notebook(detail)
+        self.detail_tabs.pack(side="left", fill="both", expand=True, padx=(8, 0))
+        mirror_box = ttk.Frame(self.detail_tabs, padding=4)
+        self.detail_tabs.add(mirror_box, text="GLACIER")
+        self.fragment_tables = {}
+        for tool in FRAGMENT_TOOLS:
+            table = RowTable(self.detail_tabs, (("mz", "m/z", 80, "e"), ("intensity", "Intensity", 80, "e"),
+                                                ("formula", "Formula", 100, "center"),
+                                                ("fragment", "Fragment (SMILES)", 240, "w")),
+                             self.show_fragment)
+            self.detail_tabs.add(table, text=tool)
+            self.fragment_tables[tool] = table
+        self.fingerprint_table = RowTable(
+            self.detail_tabs, (("probability", "Probability", 72, "e"), ("present", "In candidate", 80, "center"),
+                               ("property", "Property", 170, "w"), ("type", "Type", 104, "center"),
+                               ("f1", "F1", 40, "e")),
+            self.show_fingerprint_property)
+        self.detail_tabs.add(self.fingerprint_table, text="Fingerprint")
         energy_row = ttk.Frame(mirror_box)
         energy_row.pack(fill="x")
         ttk.Label(energy_row, text="GLACIER prediction").pack(side="left")
@@ -297,8 +320,9 @@ class App:
         self.mirror = MirrorPlot(mirror_box)
         self.mirror.pack(fill="both", expand=True, pady=(4, 0))
 
-        self.result_files_label = ttk.Label(tab, foreground=MUTED)
-        self.result_files_label.pack(anchor="w", pady=(6, 0))
+        # width=1: a long output path is cut off instead of widening the tab and squeezing the spectra list.
+        self.result_files_label = ttk.Label(tab, foreground=MUTED, width=1)
+        self.result_files_label.pack(fill="x", pady=(6, 0))
         return tab
 
     def _candidate_table(self, panes, title, value_title, value_width, weight=1):
@@ -409,8 +433,13 @@ class App:
         selection = status.selection
         tools = ", ".join(TOOL_LABELS[t] for t in selection.tools)
         if status.ready:
+            try:
+                ranker = paths.find_ranker_model(selection.model_dir, selection.ranker).name
+            except FileNotFoundError:
+                ranker = "(not found)"
             messagebox.showinfo(f"{selection.step.capitalize()} tools: {selection.name}",
-                                f"{tools}\n\nEverything is in place.\nModel folder: {selection.model_dir}",
+                                f"{tools}\n\nEverything is in place.\nModel folder: {selection.model_dir}"
+                                f"\nRanking model: {ranker}",
                                 parent=self.root)
         else:
             fiddle_missing = any("FIDDLE" in m for m in status.missing)
@@ -580,6 +609,7 @@ class App:
 
     def show_structure(self, smiles, rank=None):
         """Structure drawing and, when GLACIER predicted the candidate, the mirror plot."""
+        self.current_smiles = smiles
         if not smiles:
             self.structure_image = None
             self.structure_canvas.configure(image="", text="")
@@ -588,17 +618,13 @@ class App:
             self.energy_box.configure(values=[])
             self.energy_choice.set("")
             self.mirror.show(None, message="Select a structure candidate")
+            self.fill_detail_tabs(None, None)
             return
-        png = backend.structure_png(smiles, 270, 210)
-        if png:
-            self.structure_image = tk.PhotoImage(data=base64.b64encode(png).decode("ascii"))
-            self.structure_canvas.configure(image=self.structure_image, text="")
-        else:
-            self.structure_image = None
-            self.structure_canvas.configure(image="", text="(cannot draw this SMILES)")
+        self.draw_structure()
         self.structure_caption.configure(text=f"Rank {rank}: {smiles}" if rank else smiles)
 
         spectrum = self.current_spectrum()
+        self.fill_detail_tabs(spectrum, smiles)
         spectra_table = self.results.get("glacier_spectra")
         self.predictions = backend.glacier_spectra_for(spectra_table, spectrum.name, smiles) if spectrum else []
         labels = [f"{p['collision_energy']:g} eV" if p["collision_energy"] is not None else "unknown eV"
@@ -611,10 +637,73 @@ class App:
             self.show_mirror()
         else:
             self.energy_choice.set("")
-            message = ("No GLACIER prediction for this candidate." if spectra_table is not None and not spectra_table.empty
-                       else "The mirror plot is shown when the analysis used GLACIER (structure tools "
-                            "'glacier' or 'all').")
+            if spectra_table is None or spectra_table.empty:
+                message = ("The mirror plot is shown when the analysis used GLACIER (structure tools "
+                           "'glacier' or 'all').")
+            elif spectrum and not (spectra_table["filename"].astype(str) == str(spectrum.name)).any():
+                message = (f"GLACIER predicted no spectra for this spectrum "
+                           f"(adduct {spectrum.adduct} may not be supported by GLACIER).")
+            else:
+                message = "No GLACIER prediction for this candidate."
             self.mirror.show(spectrum, None, message)
+
+    def draw_structure(self, highlight=None):
+        png = backend.structure_png(self.current_smiles, 270, 210, highlight)
+        if png:
+            self.structure_image = tk.PhotoImage(data=base64.b64encode(png).decode("ascii"))
+            self.structure_canvas.configure(image=self.structure_image, text="")
+        else:
+            self.structure_image = None
+            self.structure_canvas.configure(image="", text="(cannot draw this SMILES)")
+
+    def fill_detail_tabs(self, spectrum, smiles):
+        """Fragment tabs (MS-FINDER, MetFrag, SIRIUS) and the fingerprint tab of the selected candidate."""
+        name = spectrum.name if spectrum else ""
+        table = self.results.get("structure_fragments")
+        found = backend.fragments_for(table, name, smiles) if smiles else {}
+        for tool, widget in self.fragment_tables.items():
+            rows = [((f"{f['mz']:.4f}", "" if f.get("intensity") is None else f"{f['intensity']:.3g}",
+                      f.get("formula") or "", f.get("fragment_smiles") or ""), f) for f in found.get(tool, [])]
+            if not smiles:
+                message = "Select a structure candidate"
+            elif table is None:
+                message = ("No fragment file (structure_fragments.csv.gz) in these results; "
+                           "runs of this version write it." if tool != "SIRIUS" else SIRIUS_OFF)
+            elif tool == "SIRIUS" and not (table["tool"] == "SIRIUS").any():
+                message = SIRIUS_OFF
+            else:
+                message = (f"No {tool} fragments for this candidate ({tool} did not propose it, "
+                           "or it is not among the top candidates).")
+            widget.fill(rows, message)
+            self.detail_tabs.tab(widget, text=f"{tool} ({len(rows)})" if rows else tool)
+
+        fingerprint = backend.fingerprint_for(self.results.get("sirius_fingerprints"), name) if smiles else []
+        rows = []
+        for entry in fingerprint:
+            smarts = backend.fingerprint_smarts(entry.get("description"))
+            atoms = backend.smarts_atoms(smiles, smarts)
+            present = "–" if atoms is None else ("✓" if atoms else "✗")
+            f1 = entry.get("F1")
+            rows.append(((f"{entry['probability']:.3f}", present, entry.get("description", ""),
+                          entry.get("type", ""), "" if f1 is None or f1 != f1 else f"{f1:.2f}"), atoms or []))
+        formula = fingerprint[0].get("formula", "") if fingerprint else ""
+        self.fingerprint_table.fill(rows, SIRIUS_OFF if smiles else "Select a structure candidate")
+        self.detail_tabs.tab(self.fingerprint_table, text=f"Fingerprint ({formula})" if rows else "Fingerprint")
+        if spectrum:
+            self.spectrum_view.show(spectrum)
+
+    def show_fragment(self, fragment):
+        """Colour the atoms the fragment covers and its peak in the MS/MS spectrum."""
+        if not fragment or not self.current_smiles:
+            return
+        self.draw_structure(backend.fragment_atoms(self.current_smiles, fragment))
+        spectrum = self.current_spectrum()
+        if spectrum:
+            self.spectrum_view.show(spectrum, marked=fragment.get("mz"))
+
+    def show_fingerprint_property(self, atoms):
+        if self.current_smiles:
+            self.draw_structure(atoms)
 
     def show_mirror(self):
         labels = list(self.energy_box.cget("values"))
