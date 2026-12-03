@@ -6,7 +6,7 @@ from msemblator.workflows.formula_main import formula_elucidation
 from msemblator.workflows.struc_main import structure_elucidation
 from msemblator.formats.msp_format_change import msp_formula_changer, convert_name_to_peakid, save_updated_msp, modify_msp_data_type
 from msemblator.scoring.struc_score_normalization import ClippingTransformer, safe_log2, safe_sqrt
-from msemblator.paths import SIRIUS_DIR, WORK_DIR, ensure_runtime_directories, validate_runtime
+from msemblator.paths import FORMULA_MSFINDER_MSP_DIR, SIRIUS_DIR, WORK_DIR, ensure_runtime_directories, validate_runtime
 from msemblator.runners.sirius_cmd import sirius_login
 import sys
 
@@ -112,7 +112,10 @@ def main():
             print("\nRunning both formula and structure elucidation...")
             formula_summary = formula_elucidation(converted_msp_path, output_dir, name_df, formula_failed_steps)
             msp_formula_changer(converted_msp_path, formula_summary, formula_fixed_msp_path)
-            structure_failed_steps = structure_elucidation(formula_fixed_msp_path, output_dir, name_df)
+            # The structure step reuses the formula step's MS-FINDER results unless that run failed.
+            formula_msfinder_results = None if "MS-FINDER" in formula_failed_steps else str(FORMULA_MSFINDER_MSP_DIR)
+            structure_failed_steps = structure_elucidation(formula_fixed_msp_path, output_dir, name_df,
+                                                           formula_msfinder_results)
         else:
             print("\nRunning structure elucidation only...")
             structure_failed_steps = structure_elucidation(converted_msp_path, output_dir, name_df)

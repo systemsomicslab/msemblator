@@ -14,7 +14,7 @@ from msemblator.runners.sirius_cmd import run_sirius
 from msemblator.runners.buddy_cmd import run_msbuddy
 from msemblator.summaries.creating_summary import creating_output_summary
 from msemblator.chemistry.converting_data_type import generate_unique_filename, ClippingTransformer, modify_msfinder_config_in_place
-from msemblator.paths import FORMULA_MODEL_DIR, MSFINDER_DIR, PARAMETER_FILE, SIRIUS_DIR, WORK_DIR, MSFINDER_CONFIG_DIR, ensure_runtime_directories
+from msemblator.paths import FORMULA_MODEL_DIR, FORMULA_MSFINDER_MSP_DIR, MSFINDER_DIR, PARAMETER_FILE, SIRIUS_DIR, WORK_DIR, MSFINDER_CONFIG_DIR, ensure_runtime_directories
 
 def formula_elucidation(input_msp_path, summary_output_dir, name_df, failed_steps=None):
     """Run formula elucidation; names of failed tools are appended to failed_steps."""
@@ -27,7 +27,7 @@ def formula_elucidation(input_msp_path, summary_output_dir, name_df, failed_step
     start = time.time()
 
     # Define necessary directories.
-    msp_folder = os.path.join(current_dir, "save_folder", "msfinder_msp")
+    msp_folder = str(FORMULA_MSFINDER_MSP_DIR)  # the structure step reuses the .fgt results kept here
     ms_folder = os.path.join(current_dir, "save_folder", "sirius_ms")
     mgf_folder = os.path.join(current_dir, "save_folder", "buddy_mgf")
     msfinder_folder = os.path.join(current_dir, "msfinder_output")
