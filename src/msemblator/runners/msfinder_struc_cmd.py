@@ -94,9 +94,11 @@ def extract_formulas_from_msp(msp_path):
     formulas = set()
 
     for ent in entries:
-        m = re.search(r"(?m)^FORMULA:\s*(.+?)\s*$", ent)
+        m = re.search(r"(?mi)^FORMULA:[ \t]*([^\r\n]+)", ent)
         if m:
-            formulas.add(m.group(1).strip())
+            formula = m.group(1).strip()
+            if formula:
+                formulas.add(formula)
 
     return formulas
 
@@ -121,23 +123,40 @@ def parse_fgt_records(fgt_path):
     return header, records
 
 def process_folder(folder):
+    """Give structure search only the ensemble formulas, all explicitly selected.
+
+    FormulaResultParcer.FormulaResultReader reconstructs the formula (including mass)
+    from NAME and initializes empty fragment lists. For an absent formula, NAME and
+    ISSELECTED are sufficient; do not copy scores/fragments from a different formula.
+    See docs/msfinder-ensemble-formula.md for the upstream reader and console path.
+    """
     folder = Path(folder)
     for msp_path in folder.glob("*.msp"):
-        fgt_path = msp_path.with_suffix(".fgt")
-        if not fgt_path.exists():
-            print(f"[SKIP] FGT not found: {fgt_path.name}")
-            continue
-
         formulas = extract_formulas_from_msp(msp_path)
-        header, records = parse_fgt_records(fgt_path)
-
-        matched_blocks = [rec for name, rec in records if name in formulas]
+        if not formulas:
+            print(f"[SKIP] No ensemble formula: {msp_path.name}")
+            continue
+        fgt_path = msp_path.with_suffix(".fgt")
+        header, records = parse_fgt_records(fgt_path) if fgt_path.exists() else ("", [])
+        matched_blocks = []
+        matched_formulas = set()
+        for name, rec in records:
+            if name not in formulas:
+                continue
+            if re.search(r"(?mi)^ISSELECTED:", rec):
+                rec = re.sub(r"(?mi)^ISSELECTED:[^\r\n]*", "ISSELECTED: True", rec)
+            else:
+                rec += "\nISSELECTED: True"
+            matched_blocks.append(rec)
+            matched_formulas.add(name)
+        for formula in sorted(formulas - matched_formulas):
+            if not re.fullmatch(r"(?:(?:C|H|N|O|P|S|F|Cl|Br|I|Si)[0-9]*)+", formula):
+                print(f"[SKIP] Unsupported MS-FINDER ensemble formula {formula!r}: {msp_path.name}")
+                continue
+            matched_blocks.append(f"NAME: {formula}\nISSELECTED: True")
 
         out_path = fgt_path
         with out_path.open("w", encoding="utf-8", newline="\n") as f:
             if header:
                 f.write(header + "\n")
-            if matched_blocks:
-                f.write("\n\n".join(matched_blocks) + "\n")
-            else:
-                f.write(f"\n# No matching NAME blocks found for formulas: {', '.join(sorted(formulas))}\n")
+            f.write("\n\n".join(matched_blocks) + "\n")

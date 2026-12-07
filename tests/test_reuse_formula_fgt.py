@@ -62,7 +62,10 @@ Num Peaks: 1
 ENSEMBLE = pd.DataFrame({"filename": ["1", "2", "3", "4"],
                          "formula": ["C6H12O6", "C9H10N2O", "C8H9NO2", float("nan")]})
 
-CANDIDATES = {"1": ["C6H12O6", "C5H8N4O3"], "2": ["C8H10N4O2", "C7H6N6O"], "3": ["C8H9NO2", "C4H5N5O"],
+# Spectrum 1's ensemble formula is rank 9, outside MS-FINDER's selected top five.
+CANDIDATES = {"1": ["C5H8N4O3", "C7H16O5", "C6H8N2O5", "C5H12N2O5", "C8H4O5",
+                    "C7H4N2O4", "C4H4N8O", "C5H4N4O4", "C6H12O6"],
+              "2": ["C8H10N4O2", "C7H6N6O"], "3": ["C8H9NO2", "C4H5N5O"],
               "4": ["C8H9N"]}
 
 
@@ -122,9 +125,10 @@ class ReuseFormulaStepResults(unittest.TestCase):
         self.assertEqual(fgt_bytes(copied), fgt_bytes(rerun))
         kept = (copied / "1.fgt").read_text(encoding="utf-8")
         self.assertIn("NAME: C6H12O6", kept)
+        self.assertIn("ISSELECTED: True", kept)
         self.assertNotIn("C5H8N4O3", kept)
-        self.assertIn("# No matching NAME blocks found for formulas: C9H10N2O",
-                      (copied / "2.fgt").read_text(encoding="utf-8"))
+        absent = (copied / "2.fgt").read_text(encoding="utf-8")
+        self.assertEqual(absent, "Version: 2\nNAME: C9H10N2O\nISSELECTED: True\n")
 
     def test_missing_result_copies_nothing(self):
         (self.formula_dir / "3.fgt").unlink()
@@ -200,6 +204,8 @@ class StructureStepPaths(unittest.TestCase):
         self.assertEqual(calls, ["structure"])
         self.assertEqual(messages, ["MS-FINDER formula prediction: reusing the formula step's results (3 spectra)"])
         copied = self.fed_to_structure
+        self.assertIn(b"NAME: C6H12O6\nISSELECTED: True", copied["1.fgt"])
+        self.assertIn(b"NAME: C9H10N2O\nISSELECTED: True", copied["2.fgt"])
 
         failed, calls, messages = self.run_structure_step(None)
         self.assertEqual(calls, ["formula", "structure"])
