@@ -7,6 +7,8 @@ EXTERNAL_DIR = PROJECT_ROOT / "external"
 LIBRARY_DIR = PROJECT_ROOT / "library"
 MODELS_DIR = PROJECT_ROOT / "models"
 WORK_DIR = PROJECT_ROOT / "work"
+# MS-FINDER input folder of the formula step; MS-FINDER writes its <id>.fgt results next to each <id>.msp.
+FORMULA_MSFINDER_MSP_DIR = WORK_DIR / "formula" / "save_folder" / "msfinder_msp"
 MSFINDER_DIR = EXTERNAL_DIR / "msfinder"
 MSFINDER_CONFIG_DIR = CONFIG_DIR / "msfinder"
 SIRIUS_DIR = EXTERNAL_DIR / "sirius"

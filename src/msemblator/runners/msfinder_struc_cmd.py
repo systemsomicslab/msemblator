@@ -1,6 +1,7 @@
 import subprocess
 import os
 import glob
+import shutil
 import sys
 from msemblator.chemistry.convert_struc_data_type import modify_msfinder_config_in_place
 from pathlib import Path
@@ -41,6 +42,50 @@ def run_msfinder(msfinder_directory, input_path, output_path, method_path, libra
     except Exception as e:
         print(f"An error occurred during MS-FINDER execution: {e}")
         raise
+
+def _msp_lines_without_formula(msp_path):
+    lines = Path(msp_path).read_text(encoding="utf-8").splitlines()
+    return [line for line in lines if line.split(":", 1)[0].strip().upper() != "FORMULA"]
+
+def copy_formula_step_results(formula_msp_folder, msp_folder):
+    """
+    Copy the formula step's MS-FINDER formula results (<id>.fgt) next to the structure
+    step's <id>.msp files, in place of running MS-FINDER formula prediction again.
+
+    MS-FINDER names each result after its input file, and both steps name the input files
+    by read_msp from the same NAME lines (formula_fixed.msp is id_change.msp with only the
+    FORMULA field rewritten). MS-FINDER formula prediction does not read FORMULA, so a result
+    is reused only when the formula step's <id>.msp equals the structure step's <id>.msp
+    apart from that field.
+
+    Returns (True, detail) when the result of every spectrum was copied, otherwise
+    (False, reason) without copying anything, so that the caller re-runs formula prediction.
+    """
+    if not formula_msp_folder:
+        return False, "no formula-step results in this run"
+    source = Path(formula_msp_folder)
+    if not source.is_dir():
+        return False, f"formula-step folder not found: {source}"
+    msp_paths = sorted(Path(msp_folder).glob("*.msp"))
+    if not msp_paths:
+        return False, "no structure input spectra"
+
+    copies = []
+    for msp_path in msp_paths:
+        fgt_path = source / f"{msp_path.stem}.fgt"
+        if not fgt_path.is_file():
+            return False, f"formula-step result missing: {fgt_path.name}"
+        try:
+            same_input = _msp_lines_without_formula(source / msp_path.name) == _msp_lines_without_formula(msp_path)
+        except (OSError, UnicodeDecodeError):
+            same_input = False
+        if not same_input:
+            return False, f"formula-step input differs from the structure input: {msp_path.name}"
+        copies.append((fgt_path, msp_path.with_suffix(".fgt")))
+
+    for fgt_path, target in copies:
+        shutil.copyfile(fgt_path, target)
+    return True, f"{len(copies)} spectra"
 
 def extract_formulas_from_msp(msp_path):
     msp_path = Path(msp_path)

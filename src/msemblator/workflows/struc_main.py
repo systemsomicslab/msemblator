@@ -8,7 +8,7 @@ import yaml
 from msemblator.runners.metfrag_file_processing import creat_metfrag_file
 from msemblator.runners.metfrag_struc_cmd import run_metfrag_command
 from msemblator.formats.splitting_msp import read_msp
-from msemblator.runners.msfinder_struc_cmd import run_msfinder, process_folder
+from msemblator.runners.msfinder_struc_cmd import run_msfinder, process_folder, copy_formula_step_results
 from msemblator.formats.msp_to_ms import convert_msp_file_to_ms
 from msemblator.runners.sirius_struc_cmd import run_sirius_struc
 from msemblator.summaries.creating_struc_summary import struc_summary
@@ -18,7 +18,10 @@ from msemblator.scoring.struc_score_normalization import ClippingTransformer
 from msemblator.paths import METFRAG_DIR, METFRAG_CONFIG_DIR, LIBRARY_DIR, MSFINDER_DIR, MSFINDER_CONFIG_DIR, PARAMETER_FILE, SIRIUS_DIR, STRUCTURE_MODEL_DIR, WORK_DIR, ensure_runtime_directories
 
 # Clear required folders
-def structure_elucidation(input_msp, summary_output_dir, name_df):
+def structure_elucidation(input_msp, summary_output_dir, name_df, formula_msfinder_msp_folder=None):
+    # formula_msfinder_msp_folder: the formula step's MS-FINDER input folder from the same run
+    # (mode 2). Its <id>.fgt results are reused instead of running MS-FINDER formula prediction
+    # again; None (mode 3) or any missing result keeps the re-run.
     print("Running structure elucidation")
     # Set up logging configuration.
     logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -115,8 +118,13 @@ def structure_elucidation(input_msp, summary_output_dir, name_df):
         split_data = read_msp(input_msp)
         for filename, content in split_data.items():
             save_file(os.path.join(msp_folder, f"{filename}.msp"), content)
-        run_msfinder(msfinder_directory, msp_folder, msfinder_folder, msfinder_formula_method_path, '', config,
-                     section="formula_prediction") # Run formula prediction
+        reused, detail = copy_formula_step_results(formula_msfinder_msp_folder, msp_folder)
+        if reused:
+            print(f"MS-FINDER formula prediction: reusing the formula step's results ({detail})")
+        else:
+            print(f"MS-FINDER formula prediction: running it again ({detail})")
+            run_msfinder(msfinder_directory, msp_folder, msfinder_folder, msfinder_formula_method_path, '', config,
+                         section="formula_prediction") # Run formula prediction
         process_folder(msp_folder) # Process the MSP files to extract formulas and prepare MS-FINDER input
         clear_folder(msfinder_folder) # Clear formula prediction results to prepare for structure prediction
         run_msfinder(msfinder_directory, msp_folder, msfinder_folder, msfinder_structure_method_path, library_path, config) # Run structure prediction 
